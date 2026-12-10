@@ -1,0 +1,2 @@
+# HECwise
+retrieval-augmented assistant
