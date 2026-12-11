@@ -1,0 +1,404 @@
+"""Tool definitions and the deterministic dispatcher shared by all agents.
+
+Security-relevant decisions (which documents may be read, whether web access is
+allowed, what may leave the machine, where files may be written) are enforced here
+in code, whatever the model asks for.
+"""
+from __future__ import annotations
+
+import json
+import re
+import threading
+from dataclasses import dataclass, field
+from typing import Callable
+
+from hecwise.agents.evidence import Ledger
+from hecwise.config import OUTPUT_DIR
+from hecwise.security.sanitize import detect_injection, wrap_untrusted
+from hecwise.tools.calculator import CalcError, calculate, format_number
+
+COLLECTIONS = ["course_materials", "academic_readings", "methodologies", "practical_examples", "case_materials"]
+
+
+# ------------------------------------------------------------------ schemas
+def _tool(name, description, properties, required):
+    return {"name": name, "description": description,
+            "input_schema": {"type": "object", "properties": properties, "required": required,
+                             "additionalProperties": False}}
+
+
+SEARCH = _tool(
+    "search_knowledge_base",
+    "Hybrid search (semantic + BM25 keyword) over the authorized course knowledge base. Returns evidence "
+    "passages labelled E# with document, page and section. Give 1-4 phrasings of the need; include French "
+    "AND English phrasings for course concepts (slides are French, readings English). Optional filters "
+    "restrict to a collection, specific documents or a page range.",
+    {"queries": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 4},
+     "collection": {"type": "string", "enum": COLLECTIONS},
+     "doc_ids": {"type": "array", "items": {"type": "string"}},
+     "page_from": {"type": "integer", "minimum": 1},
+     "page_to": {"type": "integer", "minimum": 1},
+     "top_k": {"type": "integer", "minimum": 1, "maximum": 12}},
+    ["queries"])
+
+READ = _tool(
+    "read_document_pages",
+    "Read the full text of specific pages of an authorized document (max 4 pages per call). Use for exact "
+    "numbers, definitions, methods and quotations, or when the user asks about a given page.",
+    {"doc_id": {"type": "string"}, "pages": {"type": "array", "items": {"type": "integer", "minimum": 1},
+                                             "minItems": 1, "maxItems": 4}},
+    ["doc_id", "pages"])
+
+LIST = _tool(
+    "list_documents",
+    "List the documents available in the knowledge base (id, title, authors, year, type, pages, topics), "
+    "optionally for one collection. Use it to answer 'which documents/readings are available' or to find a doc_id.",
+    {"collection": {"type": "string", "enum": COLLECTIONS}}, [])
+
+INFO = _tool(
+    "get_document_info",
+    "Metadata of one document: title, authors, year, venue, type, collection, language, page count, topics, "
+    "and the first line of each page (a page map to locate sections).",
+    {"doc_id": {"type": "string"}}, ["doc_id"])
+
+CONCEPTS = _tool(
+    "explore_concepts",
+    "Lightweight concept map: which documents, methodologies and skills relate to a concept, and which "
+    "related concepts co-occur. Use to connect ideas across the course or suggest readings.",
+    {"term": {"type": "string"}}, ["term"])
+
+CALC = _tool(
+    "calculate",
+    "Deterministic calculator (no mental arithmetic). Evaluates an arithmetic expression with named "
+    "variables. Functions: abs, round, min, max, sum, mean, sqrt, log, exp, npv(rate,[cf0,cf1..]), "
+    "irr([cf0,..]), pmt(rate,nper,pv), fv(rate,nper,pmt,pv), pv(rate,nper,pmt,fv), cagr(start,end,years), "
+    "pct_change(old,new), compound(value,rate,periods), roi(gain,cost), payback(investment,[cf1,..]). "
+    "Rates as decimals (0.1 = 10%). Returns a C# record to cite.",
+    {"expression": {"type": "string", "description": "e.g. 'employees * adoption'"},
+     "variables": {"type": "object", "description": "name -> number (or list of numbers)",
+                   "additionalProperties": True},
+     "unit": {"type": "string", "description": "unit of the result, e.g. 'people', 'CHF', '%'"},
+     "label": {"type": "string", "description": "what is being computed"}},
+    ["expression", "label"])
+
+LOAD_SKILL = _tool(
+    "load_skill",
+    "Load the full method of a skill (reusable course methodology) before applying it.",
+    {"name": {"type": "string"}}, ["name"])
+
+DELEGATE = _tool(
+    "delegate_research",
+    "Delegate a demanding research task to the Research Agent (separate context): multi-document synthesis, "
+    "paper comparison, systematic evidence extraction, contradiction/gap analysis, or internal+web research. "
+    "Returns structured findings with evidence IDs you can cite. Not for simple lookups.",
+    {"task": {"type": "string", "description": "precise research question and what to extract"},
+     "doc_ids": {"type": "array", "items": {"type": "string"}, "description": "documents to focus on (optional)"},
+     "skill": {"type": "string", "description": "optional skill the researcher should apply (e.g. paper-analysis)"},
+     "use_web": {"type": "boolean", "description": "allow external web research (only if web access is on)"}},
+    ["task"])
+
+WEB_RESEARCH = _tool(
+    "web_research",
+    "External web research (only available when the user enabled web access). Sends ONLY your short "
+    "question to an isolated web-search worker - never paste course document text into it. Returns web "
+    "findings labelled W# with real URLs.",
+    {"question": {"type": "string", "description": "self-contained question, max ~300 characters"}},
+    ["question"])
+
+SAVE = _tool(
+    "save_artifact",
+    "Save a local artifact for the student (Markdown report, CSV table, JSON) in the outputs/ folder.",
+    {"filename": {"type": "string", "description": "simple file name without folders"},
+     "content": {"type": "string"},
+     "format": {"type": "string", "enum": ["md", "csv", "json", "txt"]}},
+    ["filename", "content", "format"])
+
+SUBMIT = _tool(
+    "submit_findings",
+    "Return your final structured research findings to the orchestrator (call exactly once, at the end).",
+    {"findings": {"type": "array", "items": {
+        "type": "object",
+        "properties": {"statement": {"type": "string"},
+                       "evidence": {"type": "array", "items": {"type": "string"}},
+                       "strength": {"type": "string", "enum": ["direct", "inferred"]},
+                       "corroboration": {"type": "string", "enum": ["single_source", "multiple_sources"]}},
+        "required": ["statement", "evidence", "strength", "corroboration"], "additionalProperties": False}},
+     "contradictions": {"type": "array", "items": {"type": "string"}},
+     "gaps": {"type": "array", "items": {"type": "string"}},
+     "synthesis": {"type": "string"}},
+    ["findings", "contradictions", "gaps", "synthesis"])
+
+
+@dataclass
+class ToolContext:
+    """Per-turn state shared by the agents of one turn."""
+    runtime: object
+    skills: object
+    ledger: Ledger
+    turn: int
+    web_enabled: bool
+    status: Callable[[str], None] = lambda msg: None
+    tool_counts: dict = field(default_factory=dict)
+    skills_loaded: list = field(default_factory=list)
+    agents_used: list = field(default_factory=list)
+    artifacts: list = field(default_factory=list)
+    injection_warnings: int = 0
+    degraded: bool = False
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    research_fn: Callable | None = None   # set by the engine (avoids circular imports)
+    web_fn: Callable | None = None
+
+    def count(self, name: str) -> None:
+        with self.lock:
+            self.tool_counts[name] = self.tool_counts.get(name, 0) + 1
+
+    def agent(self, name: str) -> None:
+        with self.lock:
+            if name not in self.agents_used:
+                self.agents_used.append(name)
+
+
+def definitions(agent: str, web_enabled: bool) -> list[dict]:
+    base = [SEARCH, READ, LIST, INFO]
+    if agent == "orchestrator":
+        tools = base + [CONCEPTS, CALC, LOAD_SKILL, DELEGATE, SAVE]
+        if web_enabled:
+            tools.append(WEB_RESEARCH)
+        return tools
+    if agent == "research":
+        tools = base + [CALC, SUBMIT]
+        if web_enabled:
+            tools.append(WEB_RESEARCH)
+        return tools
+    raise ValueError(agent)
+
+
+# --------------------------------------------------------------- dispatcher
+class Toolbox:
+    def __init__(self, ctx: ToolContext, origin: str):
+        self.ctx = ctx
+        self.origin = origin
+        rt = ctx.runtime
+        self.rt = rt
+        self.max_chars = rt.settings.limits.get("tool_result_max_chars", 14000)
+
+    def run(self, name: str, args: dict) -> tuple[str, bool]:
+        """Execute one tool call. Returns (result_text, is_error)."""
+        self.ctx.count(name)
+        try:
+            if not isinstance(args, dict):
+                raise ToolInputError("tool input must be an object")
+            handler = getattr(self, f"_t_{name}", None)
+            if handler is None:
+                return f"Error: unknown tool '{name}'.", True
+            out = handler(**args)
+            if len(out) > self.max_chars:
+                out = out[: self.max_chars] + "\n[... truncated to respect the context budget ...]"
+            return out, False
+        except ToolInputError as exc:
+            return f"Error: invalid input for {name}: {exc}", True
+        except TypeError as exc:
+            return f"Error: invalid arguments for {name}: {exc}", True
+        except Exception as exc:  # never crash the loop on a tool failure
+            self.rt.metrics.record_error(f"tool:{name}", f"{type(exc).__name__}: {exc}")
+            return f"Error: {name} failed ({type(exc).__name__}). Try another approach.", True
+
+    # ---------------------------------------------------------------- helpers
+    def _meta(self, doc_id):
+        return self.rt.store.document(doc_id)
+
+    def _check_access(self, doc_id: str) -> str | None:
+        decision = self.rt.manifest.is_accessible(doc_id)
+        if not decision.eligible:
+            if self.rt.manifest.get(doc_id) is not None:
+                self.rt.metrics.event("access_denied", {"doc_id": doc_id, "reason": decision.reason,
+                                                        "agent": self.origin})
+                return (f"ACCESS DENIED for '{doc_id}': {decision.reason}. This document is not part of the "
+                        f"authorized knowledge base and cannot be read or quoted.")
+            return f"Unknown document id '{doc_id}'. Use list_documents to find valid ids."
+        if self._meta(doc_id) is None:
+            return f"Document '{doc_id}' is authorized but not indexed yet (run ingestion)."
+        return None
+
+    def _register_kb(self, doc_id, page, chunk_id, text, derived):
+        meta = self._meta(doc_id)
+        with self.ctx.lock:
+            return self.ctx.ledger.add_kb(chunk_id=chunk_id, doc_id=doc_id, page=page, text=text,
+                                          title=meta["title"], citation=meta["metadata"].get("citation"),
+                                          collection=meta["collection"], derived=derived,
+                                          turn=self.ctx.turn, origin=self.origin)
+
+    def _screen(self, text: str, where: str) -> None:
+        hits = detect_injection(text)
+        if hits:
+            with self.ctx.lock:
+                self.ctx.injection_warnings += 1
+            self.rt.metrics.event("injection_warning", {"where": where, "patterns": hits[:3]})
+
+    # ------------------------------------------------------------------ tools
+    def _t_search_knowledge_base(self, queries, collection=None, doc_ids=None, page_from=None, page_to=None,
+                                 top_k=None):
+        if isinstance(queries, str):
+            queries = [queries]
+        if not queries or not all(isinstance(q, str) for q in queries):
+            raise ToolInputError("queries must be a non-empty list of strings")
+        if collection and collection not in COLLECTIONS:
+            raise ToolInputError(f"collection must be one of {COLLECTIONS}")
+        denied = []
+        if doc_ids:
+            ok = []
+            for d in doc_ids:
+                err = self._check_access(d)
+                (denied if err else ok).append(d if not err else err)
+            doc_ids = ok or None
+            if not ok:
+                return "\n".join(denied)
+        pages = (page_from or 1, page_to or 10_000) if (page_from or page_to) else None
+        self.ctx.status(f"searching: {queries[0][:70]}")
+        passages = self.rt.retriever.search(queries, top_k=min(top_k or 0, 12) or None, collection=collection,
+                                            doc_ids=doc_ids, pages=pages)
+        if self.rt.retriever.last_degraded:
+            self.ctx.degraded = True
+        if not passages:
+            return ("No relevant passages found in the knowledge base for these queries. Try other phrasings "
+                    "(French/English, synonyms), list_documents, or conclude that the course sources do not "
+                    "cover this (insufficient evidence).")
+        blocks = []
+        for p in passages:
+            ev = self._register_kb(p.doc_id, p.page, p.chunk_id, p.text, p.derived)
+            meta = self._meta(p.doc_id)
+            self._screen(p.text, f"{p.doc_id} p.{p.page}")
+            head = (f"[{ev.id}] {meta['metadata'].get('citation')} | doc_id={p.doc_id} | p. {p.page}"
+                    + (f" | section: {p.section}" if p.section else "") + f" | {meta['collection']}"
+                    + (" | NOTE: model-generated description of a visual page" if p.derived else ""))
+            blocks.append(head + "\n" + p.text.strip())
+        note = "\n(Semantic search unavailable: keyword results only.)" if self.rt.retriever.last_degraded else ""
+        body = "\n\n---\n\n".join(blocks)
+        return wrap_untrusted(body, "knowledge_base") + note + ("\n" + "\n".join(denied) if denied else "")
+
+    def _t_read_document_pages(self, doc_id, pages):
+        err = self._check_access(doc_id)
+        if err:
+            return err
+        maxp = self.rt.settings.limits.get("read_document_max_pages", 4)
+        if not isinstance(pages, list) or not pages:
+            raise ToolInputError("pages must be a non-empty list of page numbers")
+        meta = self._meta(doc_id)
+        out = []
+        self.ctx.status(f"reading {doc_id} p.{','.join(map(str, pages[:maxp]))}")
+        for pg in pages[:maxp]:
+            try:
+                pg = int(pg)
+            except (TypeError, ValueError):
+                raise ToolInputError("page numbers must be integers")
+            row = self.rt.store.page(doc_id, pg)
+            if not row:
+                out.append(f"(page {pg} does not exist; the document has {meta['page_count']} pages)")
+                continue
+            ev = self._register_kb(doc_id, pg, f"{doc_id}:p{pg}:page", row["text"], bool(row["derived"]))
+            self._screen(row["text"], f"{doc_id} p.{pg}")
+            head = (f"[{ev.id}] {meta['metadata'].get('citation')} | doc_id={doc_id} | p. {pg} (full page)"
+                    + (" | NOTE: model-generated description of a visual page" if row["derived"] else ""))
+            out.append(head + "\n" + row["text"])
+        if len(pages) > maxp:
+            out.append(f"(only the first {maxp} pages were returned; request the rest separately)")
+        return wrap_untrusted("\n\n---\n\n".join(out), "knowledge_base")
+
+    def _t_list_documents(self, collection=None):
+        docs = self.rt.store.documents()
+        if collection:
+            docs = [d for d in docs if d["collection"] == collection]
+        lines = []
+        for d in docs:
+            m = d["metadata"]
+            authors = ", ".join(m.get("authors") or [])
+            lines.append(f"- {d['doc_id']} | {d['collection']} | {d['title']} | {authors} ({m.get('year')}) | "
+                         f"{m.get('doc_type')} | {m.get('language')} | {d['page_count']} pages | topics: "
+                         f"{', '.join((m.get('topics') or [])[:8])}")
+        restricted = [r for r in self.rt.manifest.documents.values()
+                      if r.access == "restricted"]
+        footer = ""
+        if restricted:
+            footer = (f"\n\nNot available (restricted, pending authorization): "
+                      f"{', '.join(r.title for r in restricted)}. Use the indexed case brief (case-brief-lilli) instead.")
+        return (f"{len(lines)} authorized documents:\n" + "\n".join(lines) + footer) if lines else \
+            "The knowledge base is empty. Run: python -m hecwise ingest"
+
+    def _t_get_document_info(self, doc_id):
+        err = self._check_access(doc_id)
+        if err:
+            return err
+        d = self._meta(doc_id)
+        m = d["metadata"]
+        page_map = []
+        for pg in range(1, d["page_count"] + 1):
+            row = self.rt.store.page(doc_id, pg)
+            first = next((ln.strip(" #*|") for ln in (row["text"] if row else "").splitlines()
+                          if len(ln.strip(" #*|")) > 3), "")
+            page_map.append(f"p.{pg}: {first[:90]}")
+        info = {k: m.get(k) for k in ("authors", "year", "venue", "doc_type", "language", "topics", "license_note")}
+        return (f"{d['title']} (doc_id={doc_id}, collection={d['collection']}, {d['page_count']} pages)\n"
+                + json.dumps(info, ensure_ascii=False) + "\nPage map:\n" + "\n".join(page_map))
+
+    def _t_explore_concepts(self, term):
+        from hecwise.kb.concepts import explore
+
+        return explore(term, self.rt.store, self.ctx.skills)
+
+    def _t_calculate(self, expression, label, variables=None, unit=""):
+        try:
+            result = calculate(expression, variables or {})
+        except CalcError as exc:
+            return f"Calculation error: {exc}. Fix the expression and retry."
+        vars_txt = ", ".join(f"{k}={format_number(v.get('value') if isinstance(v, dict) else v)}"
+                             for k, v in (variables or {}).items())
+        record = f"{label}: {expression}" + (f" with {vars_txt}" if vars_txt else "") + \
+                 f" = {format_number(result)}" + (f" {unit}" if unit else "")
+        with self.ctx.lock:
+            ev = self.ctx.ledger.add_calc(record, self.ctx.turn, self.origin)
+        exact = repr(result) if not isinstance(result, list) else json.dumps(result)
+        return f"[{ev.id}] {record}\n(exact value: {exact})"
+
+    def _t_load_skill(self, name):
+        skill = self.ctx.skills.get(name)
+        if not skill:
+            return f"Unknown skill '{name}'. Available: {', '.join(self.ctx.skills.names())}"
+        with self.ctx.lock:
+            if name not in self.ctx.skills_loaded:
+                self.ctx.skills_loaded.append(name)
+        self.ctx.status(f"skill loaded: {name}")
+        return f"# Skill: {skill.title}\n{skill.body}"
+
+    def _t_delegate_research(self, task, doc_ids=None, skill=None, use_web=False):
+        if not self.ctx.research_fn:
+            return "Error: research agent unavailable."
+        if not task or len(task) < 10:
+            raise ToolInputError("task must be a precise research question")
+        return self.ctx.research_fn(task=task, doc_ids=doc_ids or [], skill=skill,
+                                    use_web=bool(use_web) and self.ctx.web_enabled)
+
+    def _t_web_research(self, question):
+        if not self.ctx.web_enabled:
+            self.rt.metrics.event("web_blocked", {"reason": "web access disabled", "agent": self.origin})
+            return "Web access is disabled in this session (the user can enable it with /web on)."
+        if not self.ctx.web_fn:
+            return "Error: web research unavailable."
+        return self.ctx.web_fn(question=question, origin=self.origin)
+
+    def _t_save_artifact(self, filename, content, format):
+        safe = re.sub(r"[^A-Za-z0-9._-]+", "_", filename).strip("._") or "artifact"
+        if not safe.lower().endswith("." + format):
+            safe = f"{safe}.{format}"
+        OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+        path = (OUTPUT_DIR / safe).resolve()
+        if OUTPUT_DIR.resolve() not in path.parents:
+            raise ToolInputError("invalid file name")
+        path.write_text(content, encoding="utf-8")
+        with self.ctx.lock:
+            self.ctx.artifacts.append(str(path))
+        self.rt.metrics.event("artifact_saved", {"file": safe, "chars": len(content)})
+        return f"Saved to outputs/{safe} ({len(content)} characters)."
+
+
+class ToolInputError(ValueError):
+    pass

@@ -1,0 +1,76 @@
+# HECwise configuration. Every value can be overridden with an environment
+# variable named HECWISE_<SECTION>__<KEY>, e.g. HECWISE_MODELS__ORCHESTRATOR=claude-sonnet-5-5
+# Secrets (API keys) are NEVER stored here: they come from .env / the environment.
+
+models:
+  # Central agent: conversation, scope gate, reasoning, synthesis, final answer.
+  orchestrator: claude-opus-5-5
+  orchestrator_effort: medium        # low | medium | high | xhigh | max
+  # Multi-document research subagent (reading-heavy, many tool calls).
+  research: claude-sonnet-5-5
+  research_effort: medium
+  # Independent verifier: different context, structured verdicts.
+  verifier: claude-sonnet-5-5
+  verifier_effort: medium
+  # Isolated web research worker (only sees the sanitized query, never KB text).
+  web: claude-sonnet-5-5
+  web_effort: low
+  # Cheap utility model: vision descriptions of image-only pages at ingestion, eval judge.
+  utility: claude-haiku-5-5
+  judge: claude-sonnet-5-5
+  # Server-side refusal fallbacks (beta). Disable if your account rejects the beta.
+  server_side_fallbacks: true
+
+embeddings:
+  provider: openai
+  model: text-embedding-3-large
+  dimensions: 1024
+  batch_size: 64
+
+retrieval:
+  top_k: 8                 # evidence passages returned per search call
+  candidates: 40           # candidates per retriever before fusion
+  rrf_k: 60                # reciprocal-rank-fusion constant
+  max_per_document: 3      # source diversity cap per search call
+  min_semantic_score: 0.20 # below this a semantic hit is ignored
+  chunk_target_tokens: 380
+  chunk_overlap_tokens: 60
+
+limits:
+  orchestrator_max_iterations: 10   # tool-use rounds per user turn
+  research_max_iterations: 8
+  web_max_searches: 5
+  max_verification_rounds: 2        # initial check + one re-check after correction
+  max_revision_rounds: 1
+  read_document_max_pages: 4
+  tool_result_max_chars: 14000
+  history_turns: 12                 # previous turns replayed to the orchestrator
+  request_timeout_s: 180
+  sdk_max_retries: 2
+
+verification:
+  # Proportionate verification: when does the independent verifier run?
+  #   auto   -> when the answer makes cited documentary or numerical claims
+  #   always -> every substantive answer
+  #   off    -> deterministic checks only
+  mode: auto
+  min_answer_chars: 350
+
+web:
+  enabled_by_default: false
+  tool_version: web_search_20260318
+
+privacy:
+  log_user_text: false        # RAGOps stores lengths/hashes, not the text of questions
+  save_conversations: true    # local, git-ignored, for /resume
+
+# USD per million tokens (first-party API list prices, cached 2026-11).
+# Used for ESTIMATED cost in RAGOps; check the official pricing page for current values.
+pricing:
+  claude-opus-5-5:   {input: 4.00, output: 20.00, cache_read: 0.20, cache_write: 5.00}
+  claude-sonnet-5-5: {input: 2.00, output: 10.00, cache_read: 0.10, cache_write: 2.50}
+  claude-haiku-5-5:  {input: 0.10, output: 0.50,  cache_read: 0.01, cache_write: 0.125}
+  claude-opus-5:     {input: 5.00, output: 25.00, cache_read: 0.50, cache_write: 6.25}
+  claude-sonnet-5:   {input: 2.00, output: 10.00, cache_read: 0.20, cache_write: 2.50}
+  text-embedding-3-large: {input: 0.13, output: 0.0}
+  web_search_per_1000: 10.00

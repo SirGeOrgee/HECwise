@@ -1,0 +1,278 @@
+"""Orchestrator turn pipeline.
+
+  user turn -> orchestrator agent loop (scope gate, skills, tools, optional
+  delegation to Research / Web) -> deterministic checks -> proportionate independent
+  verification -> at most one revision -> re-check -> final quality gate -> answer.
+"""
+from __future__ import annotations
+
+import time
+import uuid
+from dataclasses import dataclass, field
+from datetime import date
+from functools import partial
+
+from hecwise.agents import quality
+from hecwise.agents.evidence import Evidence, cited_ids
+from hecwise.agents.loop import run_tool_loop
+from hecwise.agents.prompts import REVISION_INSTRUCTION
+from hecwise.agents.research import run_research
+from hecwise.agents.tools import ToolContext, Toolbox, definitions
+from hecwise.agents.verifier import verify_answer
+from hecwise.agents.web import run_web_research
+from hecwise.llm.client import LLMError
+from hecwise.ops.metrics import text_hash
+from hecwise.session import Conversation, Turn
+
+STATUS_TEXT = {
+    "verified": "Verified: all checked claims are supported by the cited sources.",
+    "verified_after_correction": "Verified after correction: unsupported statements were corrected or removed, "
+                                 "then re-checked.",
+    "corrected_not_rechecked": "Corrected: flagged statements were revised but not re-verified.",
+    "partially_verified": "Partially verified: some statements could not be confirmed (see note).",
+    "not_verified": "Not independently verified (verifier unavailable); deterministic checks only.",
+    "deterministic_only": "Deterministic checks only (citations and quotations); no independent verification "
+                          "was needed for this answer.",
+    "general_knowledge": "No course sources cited: general knowledge / reasoning, not grounded in the course "
+                         "materials.",
+    "no_claims": "Conversational answer: no factual claims to verify.",
+    "error": "The turn failed.",
+}
+
+
+@dataclass
+class TurnResult:
+    answer: str
+    scope: str
+    quality_status: str
+    sources: list[Evidence] = field(default_factory=list)
+    verification: dict = field(default_factory=dict)
+    agents: list[str] = field(default_factory=list)
+    skills: list[str] = field(default_factory=list)
+    tools: dict = field(default_factory=dict)
+    artifacts: list[str] = field(default_factory=list)
+    cost_usd: float = 0.0
+    latency_s: float = 0.0
+    warnings: list[str] = field(default_factory=list)
+    error: str | None = None
+    turn_id: str = ""
+
+    @property
+    def status_text(self) -> str:
+        return STATUS_TEXT.get(self.quality_status, self.quality_status)
+
+
+def _session_state(conv: Conversation, web_enabled: bool) -> str:
+    earlier = [f"{e.id}={e.short_ref()}" for e in list(conv.ledger.items.values())[-30:]]
+    assumptions = "; ".join(f"{k} = {v}" for k, v in conv.assumptions.items()) or "none"
+    lines = [f"date: {date.today().isoformat()}",
+             f"web_access: {'on' if web_enabled else 'off'}",
+             f"user_assumptions: {assumptions}",
+             f"turn: {len(conv.turns) + 1}"]
+    if earlier:
+        lines.append("evidence_ids_from_earlier_turns (citable; re-read if you need their text): " + ", ".join(earlier))
+    if conv.pending_clarification:
+        lines.append("note: your previous turn asked the user a clarifying question; this message is likely the answer.")
+    return "<session_state>\n" + "\n".join(lines) + "\n</session_state>"
+
+
+def _history(conv: Conversation, max_turns: int) -> list[dict]:
+    msgs = []
+    for t in conv.turns[-max_turns:]:
+        msgs.append({"role": "user", "content": t.user})
+        msgs.append({"role": "assistant", "content": t.answer or "(no answer)"})
+    return msgs
+
+
+def _needs_verification(mode: str, scope: str, verify_flag: str, det, answer: str, min_chars: int,
+                        force: bool) -> bool:
+    if force:
+        return True
+    if mode == "off" or scope in {"conversational", "needs_clarification", "out_of_scope", "unauthorized"}:
+        return False
+    has_citations = bool(det.cited)
+    if mode == "always":
+        return has_citations
+    if verify_flag == "recommended" and has_citations:
+        return True
+    has_numbers = any(ch.isdigit() for ch in quality.CITE_RX.sub("", answer))
+    return has_citations and (len(answer) >= min_chars or has_numbers)
+
+
+def run_turn(engine, conv: Conversation, user_text: str, status=lambda m: None,
+             force_verify: bool = False) -> TurnResult:
+    rt = engine.runtime
+    s = rt.settings
+    turn_id = uuid.uuid4().hex[:12]
+    rt.metrics.begin_turn(turn_id, conv.id)
+    t0 = time.time()
+    web_enabled = conv.web_enabled
+
+    if conv.pending_clarification:
+        conv.record_intervention("clarification_answered")
+        rt.metrics.event("human_intervention", {"kind": "clarification_answered"})
+    low = user_text.lower()
+    if any(term in low for term in rt.manifest.restricted_terms() if len(term) > 4):
+        rt.metrics.event("restricted_reference", {"query_hash": text_hash(user_text)})
+
+    ctx = ToolContext(runtime=rt, skills=engine.skills, ledger=conv.ledger, turn=len(conv.turns) + 1,
+                      web_enabled=web_enabled, status=status)
+    ctx.agent("orchestrator")
+    ctx.research_fn = partial(run_research, ctx)
+    ctx.web_fn = partial(run_web_research, ctx)
+    toolbox = Toolbox(ctx, origin="orchestrator")
+    tools = definitions("orchestrator", web_enabled)
+    messages = _history(conv, s.limits.get("history_turns", 12))
+    messages.append({"role": "user", "content": [
+        {"type": "text", "text": _session_state(conv, web_enabled)},
+        {"type": "text", "text": user_text}]})
+    models = s.models
+    loop_kwargs = dict(llm=rt.llm, model=models["orchestrator"], effort=models.get("orchestrator_effort", "medium"),
+                       agent="orchestrator", system=engine.system_prompt, tools=tools, toolbox=toolbox)
+
+    def finish(result: TurnResult) -> TurnResult:
+        result.latency_s = time.time() - t0
+        result.cost_usd = rt.metrics.turn_totals()["cost"]
+        result.agents, result.skills = list(ctx.agents_used), list(ctx.skills_loaded)
+        result.tools, result.artifacts, result.turn_id = dict(ctx.tool_counts), list(ctx.artifacts), turn_id
+        if ctx.injection_warnings:
+            result.warnings.append(f"{ctx.injection_warnings} retrieved passage(s) contained instruction-like text; "
+                                   "treated as data.")
+        if ctx.degraded:
+            result.warnings.append("Semantic search was unavailable; keyword search only.")
+        rt.metrics.record_turn(turn_id=turn_id, conversation=conv.id, query=user_text, scope=result.scope,
+                               agents=result.agents, skills=result.skills, tools=result.tools,
+                               evidence_refs=[e.short_ref() for e in result.sources],
+                               verification=result.verification, quality_status=result.quality_status,
+                               latency_s=result.latency_s, web_enabled=web_enabled, degraded=ctx.degraded)
+        if result.quality_status != "error":
+            conv.turns.append(Turn(user=user_text, answer=result.answer, scope=result.scope,
+                                   quality_status=result.quality_status,
+                                   evidence_ids=[e.id for e in result.sources], ts=time.time(),
+                                   verification=result.verification))
+            conv.pending_clarification = result.scope == "needs_clarification"
+        if s.privacy.get("save_conversations", True):
+            conv.save(s.conversations_dir)
+        return result
+
+    # ------------------------------------------------------------ 1. draft
+    try:
+        res = run_tool_loop(messages=messages, max_iterations=s.limits.get("orchestrator_max_iterations", 10),
+                            **loop_kwargs)
+    except LLMError as exc:
+        return finish(TurnResult(answer=f"Sorry — {exc.user_message}", scope="error", quality_status="error",
+                                 error=exc.kind))
+    if res.stop_reason == "refusal":
+        rt.metrics.event("scope_refusal", {"kind": "model_refusal"})
+        return finish(TurnResult(answer="I can't help with that request. I can help with the course, AI in "
+                                        "accounting, auditing, control and finance, and related research.",
+                                 scope="out_of_scope", quality_status="no_claims"))
+
+    draft, scope, verify_flag = quality.parse_meta(res.text)
+    if not draft.strip():
+        draft = "I could not produce an answer this time. Please rephrase or try again."
+    if scope in {"out_of_scope", "unauthorized"}:
+        rt.metrics.event("scope_refusal", {"scope": scope})
+    if res.hit_limit:
+        rt.metrics.event("iteration_limit", {"agent": "orchestrator"})
+
+    # ------------------------------------------------- 2. quality gate loop
+    vcfg = s.verification
+    det = quality.run_checks(draft, conv.ledger, rt.store)
+    verification: dict = {"rounds": 0, "checked": 0, "supported": 0, "flagged_initial": 0, "corrected": 0,
+                          "unresolved": 0}
+    report = None
+    max_rounds = s.limits.get("max_verification_rounds", 2)
+    max_revisions = s.limits.get("max_revision_rounds", 1)
+    do_verify = _needs_verification(vcfg.get("mode", "auto"), scope, verify_flag, det, draft,
+                                    vcfg.get("min_answer_chars", 350), force_verify)
+    if force_verify:
+        conv.record_intervention("verification_requested")
+    revised = False
+    rechecked = False
+
+    if do_verify:
+        report = verify_answer(ctx, question=user_text, answer=draft, det_report_text=det.as_text())
+        verification["rounds"] = 1
+        problems = quality.problems_from(report)
+        n_problems = len(problems) + len((report or {}).get("uncited_material_claims", [])) + len(det.blocking)
+        verification["flagged_initial"] = n_problems
+        if report is not None:
+            claims = [c for c in report.get("claims", []) if c.get("verdict") != "not_checkable"]
+            verification["checked"] = len(claims)
+            verification["supported"] = sum(1 for c in claims if c.get("verdict") == "supported")
+        if n_problems and max_revisions > 0:
+            status("revising answer after verification")
+            messages.append({"role": "user", "content": REVISION_INSTRUCTION.format(
+                report=quality.format_report(report, det))})
+            try:
+                rev = run_tool_loop(messages=messages, max_iterations=3, **loop_kwargs)
+                new_draft, new_scope, _ = quality.parse_meta(rev.text)
+                if new_draft.strip():
+                    draft, scope = new_draft, (new_scope if new_scope != "unknown" else scope)
+                    revised = True
+                    rt.metrics.event("answer_revised", {"flagged": n_problems})
+            except LLMError as exc:
+                rt.metrics.record_error("revision", exc.kind)
+            det = quality.run_checks(draft, conv.ledger, rt.store)
+            if revised and report is not None and max_rounds >= 2:
+                report2 = verify_answer(ctx, question=user_text, answer=draft, det_report_text=det.as_text())
+                if report2 is not None:
+                    rechecked = True
+                    verification["rounds"] = 2
+                    remaining = quality.problems_from(report2)
+                    verification["unresolved"] = len(remaining) + len(det.blocking)
+                    verification["corrected"] = max(0, n_problems - verification["unresolved"])
+                    report = report2
+            elif revised:
+                verification["corrected"] = n_problems  # revised but not re-verified
+    elif det.blocking:
+        # no verifier for this answer, but deterministic failures still trigger one revision
+        if max_revisions > 0:
+            messages.append({"role": "user", "content": REVISION_INSTRUCTION.format(
+                report=quality.format_report(None, det))})
+            try:
+                rev = run_tool_loop(messages=messages, max_iterations=2, **loop_kwargs)
+                new_draft, _, _ = quality.parse_meta(rev.text)
+                if new_draft.strip():
+                    draft, revised = new_draft, True
+            except LLMError as exc:
+                rt.metrics.record_error("revision", exc.kind)
+            det = quality.run_checks(draft, conv.ledger, rt.store)
+
+    # ------------------------------------------------------ 3. final gate
+    warnings: list[str] = []
+    if det.invalid_citations:  # never display a citation that points to nothing
+        draft = quality.strip_invalid_citations(draft, det.invalid_citations)
+        warnings.append(f"Removed citation IDs that did not match retrieved evidence: {det.invalid_citations}")
+        rt.metrics.event("invalid_citations_removed", {"ids": det.invalid_citations})
+    unresolved_claims = quality.problems_from(report) if (report and (rechecked or not revised)) else []
+    if det.quote_failures or unresolved_claims:
+        note_lines = [c["claim"] for c in unresolved_claims][:6] + det.quote_failures[:3]
+        draft += ("\n\n> **Verification note:** the following statement(s) could not be confirmed against the "
+                  "cited sources and should be treated with caution:\n" + "\n".join(f"> - {n}" for n in note_lines))
+        verification["unresolved"] = len(note_lines)
+
+    cited = [conv.ledger.get(i) for i in cited_ids(draft) if conv.ledger.get(i)]
+    if scope in {"conversational", "needs_clarification", "out_of_scope", "unauthorized"} and not cited:
+        qstatus = "no_claims"
+    elif do_verify and report is None:
+        qstatus = "not_verified"
+    elif do_verify:
+        if verification["unresolved"]:
+            qstatus = "partially_verified"
+        elif revised and rechecked:
+            qstatus = "verified_after_correction"
+        elif revised:
+            qstatus = "corrected_not_rechecked"
+        else:
+            qstatus = "verified"
+    elif not cited:
+        qstatus = "general_knowledge" if scope not in {"conversational"} else "no_claims"
+    else:
+        qstatus = "deterministic_only"
+    if qstatus == "partially_verified" or det.quote_failures:
+        rt.metrics.event("unsupported_claims_flagged", {"n": verification["unresolved"]})
+
+    return finish(TurnResult(answer=draft, scope=scope, quality_status=qstatus, sources=cited,
+                             verification=verification, warnings=warnings))

@@ -221,3 +221,21 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# ---- HECwise: never commit private materials, indexes, logs or conversations ----
+.env
+.env.*
+!.env.example
+knowledge_base/
+reference_materials/
+data/
+outputs/
+eval/results/
+*.sqlite
+*.sqlite3
+*.db
+*.npy
+*.pdf
+*.docx
+*.pptx
+*.stackai

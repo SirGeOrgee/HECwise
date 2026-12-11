@@ -1,0 +1,275 @@
+# HECwise document eligibility manifest (ingestion policy).
+#
+# DEFAULT DENY: a file is indexed only if it is listed here AND all of:
+#   ingest: true
+#   access: public | course
+#   external_ai_processing: allowed     (it will be embedded via OpenAI and read by Claude)
+#   path is inside knowledge_base/
+# Files found on disk but missing from this manifest are reported by
+# `python -m hecwise kb scan` and are NOT indexed until a human registers them.
+# Restricted documents are never opened by the pipeline (not even parsed locally).
+#
+# access:                  public | course | restricted
+# external_ai_processing:  allowed | denied | pending_authorization
+# collection:              course_materials | academic_readings | methodologies | practical_examples | case_materials
+
+documents:
+  # ------------------------------------------------------------- course materials
+  - id: intro-ai-2026
+    path: knowledge_base/course_materials/01 Introduction to AI 2026 FR.pdf
+    title: "Introduction à l'IA (Session 1)"
+    authors: [Ismail El Fassi]
+    year: 2026
+    doc_type: lecture_slides
+    collection: course_materials
+    language: fr
+    access: course
+    external_ai_processing: allowed
+    ingest: true
+    topics: [AI economics, adoption, GenAI divide, AI and work, ROI, shadow AI, machine learning, LLM, hallucination]
+
+  - id: session2-genai-agents
+    path: knowledge_base/course_materials/02 Session 2 - Working with GenAI and agents FR.pdf
+    title: "Séance 2 – Travailler avec l'IA générative et les agents"
+    authors: [Ismail El Fassi]
+    year: 2026
+    doc_type: lecture_slides
+    collection: course_materials
+    language: fr
+    access: course
+    external_ai_processing: allowed
+    ingest: true
+    topics: [literature review, systematic review, prompting, knowledge base, quality control, agentic workflow, landscape monitor]
+
+  - id: agent-platforms
+    path: knowledge_base/course_materials/AI Agent Building platforms.pdf
+    title: "AI Agent Building Platforms"
+    authors: [Course team]
+    year: 2026
+    doc_type: lecture_slides
+    collection: course_materials
+    language: en
+    access: course
+    external_ai_processing: allowed
+    ingest: true
+    topics: [agent platforms, multi-agent workflows, Stack AI, n8n, LangChain, LlamaIndex, accounting use cases]
+
+  - id: extending-claude
+    path: knowledge_base/course_materials/Working with claude.pdf
+    title: "Extending Claude: the building blocks"
+    authors: [Course team]
+    year: 2026
+    doc_type: lecture_slides
+    collection: course_materials
+    language: en
+    access: course
+    external_ai_processing: allowed
+    ingest: true
+    topics: [Claude Code, MCP, skills, subagents, hooks, workflows, plugins, CLAUDE.md, audit and finance plugins]
+
+  # ------------------------------------------------------------ academic readings
+  - id: cao-2024
+    path: knowledge_base/academic_readings/01 Cao et al. JFE 2023 (recommended reading).pdf
+    title: "From Man vs. Machine to Man + Machine: The art and AI of stock analyses"
+    authors: [Sean Cao, Wei Jiang, Junbo Wang, Baozhong Yang]
+    year: 2024
+    venue: Journal of Financial Economics 160, 103910
+    doc_type: journal_article
+    collection: academic_readings
+    language: en
+    access: course
+    external_ai_processing: allowed
+    ingest: true
+    license_note: "Publisher notice reserves text-and-data-mining and AI-training rights. Indexed for course retrieval only (no training). Use confirmed as covered by the project owner on 2026-12-11."
+    topics: [analysts, stock forecasts, man plus machine, AI in finance, human-AI complementarity]
+
+  - id: davenport-alavi-2023
+    path: knowledge_base/academic_readings/01 Davenport Alavi 2023.pdf
+    title: "How to Train Generative AI Using Your Company's Data"
+    authors: [Tom Davenport, Maryam Alavi]
+    year: 2023
+    venue: Harvard Business Review (online, 6 July 2023)
+    doc_type: practitioner_article
+    collection: academic_readings
+    language: en
+    access: course
+    external_ai_processing: allowed
+    ingest: true
+    topics: [knowledge management, fine-tuning, retrieval-augmented generation, prompt tuning, proprietary data, governance]
+
+  - id: eloundou-2024
+    path: knowledge_base/academic_readings/01 Eloundou et al. Science 2024.pdf
+    title: "GPTs are GPTs: Labor market impact potential of LLMs"
+    authors: [Tyna Eloundou, Sam Manning, Pamela Mishkin, Daniel Rock]
+    year: 2024
+    venue: Science 384 (6702)
+    doc_type: journal_article
+    collection: academic_readings
+    language: en
+    access: course
+    external_ai_processing: allowed
+    ingest: true
+    topics: [labor market, task exposure, general-purpose technology, automation, occupations]
+
+  - id: kokina-2025
+    path: knowledge_base/academic_readings/01 Kokina et al 2025 AI in auditing.pdf
+    title: "Challenges and opportunities for artificial intelligence in auditing: Evidence from the field"
+    authors: [Julia Kokina, Shay Blanchette, Thomas H. Davenport, Dessislava Pachamanova]
+    year: 2025
+    venue: International Journal of Accounting Information Systems 56, 100734
+    doc_type: journal_article
+    collection: academic_readings
+    language: en
+    access: course
+    external_ai_processing: allowed
+    ingest: true
+    topics: [auditing, audit firms, AI adoption, interviews, professional judgment, regulation, explainability]
+
+  - id: lebovitz-2022
+    path: knowledge_base/academic_readings/01 Lebovitz et al OS 2022 (recommended reading).pdf
+    title: "To Engage or Not to Engage with AI for Critical Judgments: How Professionals Deal with Opacity When Using AI for Medical Diagnosis"
+    authors: [Sarah Lebovitz, Hila Lifshitz-Assaf, Natalia Levina]
+    year: 2022
+    venue: Organization Science
+    doc_type: journal_article
+    collection: academic_readings
+    language: en
+    access: course
+    external_ai_processing: allowed
+    ingest: true
+    topics: [opacity, professional judgment, engagement with AI, medical diagnosis, human-AI augmentation]
+
+  - id: mit-nanda-2025
+    path: knowledge_base/academic_readings/01 MIT_State_of_AI_in_Business_2025_Report.pdf
+    title: "The GenAI Divide: State of AI in Business 2025"
+    authors: [Aditya Challapally, MIT NANDA]
+    year: 2025
+    doc_type: industry_report
+    collection: academic_readings
+    language: en
+    access: course
+    external_ai_processing: allowed
+    ingest: true
+    topics: [GenAI divide, enterprise adoption, pilots, learning gap, shadow AI, buy vs build, ROI]
+
+  - id: shao-2025
+    path: knowledge_base/academic_readings/01 Shao et al. 2025 (recommended reading).pdf
+    title: "Future of Work with AI Agents: Auditing Automation and Augmentation Potential across the U.S. Workforce"
+    authors: [Yijia Shao, Humishka Zope, Yucheng Jiang, Jiaxin Pei, David Nguyen, Erik Brynjolfsson, Diyi Yang]
+    year: 2025
+    venue: arXiv:2506.06576
+    doc_type: working_paper
+    collection: academic_readings
+    language: en
+    access: course
+    external_ai_processing: allowed
+    ingest: true
+    topics: [AI agents, automation, augmentation, human agency scale, workforce, WORKBank]
+
+  # ---------------------------------------------------------------- methodologies
+  - id: designing-agentic-workflow
+    path: knowledge_base/methodologies/1_Designing_an_agentic_workflow.pdf
+    title: "Designing an agentic workflow"
+    authors: [Course team]
+    year: 2026
+    doc_type: methodology_guide
+    collection: methodologies
+    language: en
+    access: course
+    external_ai_processing: allowed
+    ingest: true
+    topics: [seven-step design method, agentic workflow, PESTEL, Porter five forces, SWOT, vocabulary, controls, hooks, subagents, landscape monitor]
+
+  - id: building-logitech-monitor
+    path: knowledge_base/methodologies/2_Building_the_Logitech_landscape_monitor.pdf
+    title: "Building the Logitech landscape monitor"
+    authors: [Course team]
+    year: 2026
+    doc_type: methodology_guide
+    collection: methodologies
+    language: en
+    access: course
+    external_ai_processing: allowed
+    ingest: true
+    topics: [landscape monitor, Claude desktop, plugin, connector, scheduled task, verification, Logitech]
+
+  - id: agentic-workflow-diagram
+    path: knowledge_base/methodologies/Agentic Workflow Diagram.pdf
+    title: "Agentic workflow diagram for literature reviews (Table 1)"
+    authors: [Antonio Davila, Ismail El Fassi, Ilias Lahrach, Suraj Srinivasan]
+    year: 2025
+    doc_type: diagram
+    collection: methodologies
+    language: en
+    access: course
+    external_ai_processing: allowed
+    ingest: true
+    topics: [literature review, agentic workflow diagram, frontend agent, backend agent, human input, stages]
+
+  - id: lit-review-agentic-workflow
+    path: knowledge_base/methodologies/Review agentic workflow.pdf
+    title: "An Agentic Workflow for Augmenting Literature Reviews"
+    authors: [Antonio Davila, Ismail El Fassi, Ilias Lahrach, Suraj Srinivasan]
+    year: 2025
+    venue: Working paper (June 2025)
+    doc_type: working_paper
+    collection: methodologies
+    language: en
+    access: course
+    external_ai_processing: allowed
+    ingest: true
+    topics: [literature review, brainstorming agent, Boolean search, categorization, data extraction, backward reference analysis, synthesis, research gaps]
+
+  # ----------------------------------------------------------- practical examples
+  - id: logitech-brief-2026-10-19
+    path: knowledge_base/practical_examples/2026-10-19_logitech_landscape_brief.pdf
+    title: "Logitech International – Landscape Brief 2026-10-19"
+    authors: [Landscape Monitor (course example output)]
+    year: 2026
+    doc_type: example_output
+    collection: practical_examples
+    language: en
+    access: course
+    external_ai_processing: allowed
+    ingest: true
+    topics: [Logitech, PESTEL signals, landscape brief, insights, tariffs, verification]
+
+  # ------------------------------------------- case materials (approved for indexing 2026-12-11)
+  - id: case-brief-lilli
+    path: knowledge_base/case_materials/06 Case brief - McKinsey Lilli.pdf
+    title: "Case brief – GenAI at McKinsey: Lilli and the Future of Consulting"
+    authors: [Course team]
+    year: 2026
+    doc_type: case_brief
+    collection: case_materials
+    language: en
+    access: course
+    external_ai_processing: allowed
+    ingest: true
+    notes: "Approved for indexing by the project owner on 2026-12-11. Public course case brief; use it instead of the restricted HBS case."
+    topics: [McKinsey, Lilli, generative AI in consulting, knowledge management, case study]
+
+  - id: rapport-lilli-groupe
+    path: knowledge_base/case_materials/Rapport Lilli - Groupe.pdf
+    title: "GenAI chez McKinsey : Lilli et l'avenir du conseil (group report)"
+    authors: [Project group]
+    year: 2026
+    doc_type: student_report
+    collection: case_materials
+    language: fr
+    access: course
+    external_ai_processing: allowed
+    ingest: true
+    notes: "The project group's own report on the Lilli case. Approved for indexing by the project owner on 2026-12-11. Student work, not course material: cite it as the group report."
+    topics: [McKinsey, Lilli, GenAI chez McKinsey, avenir du conseil, case study]
+
+  - id: hbs-maincase
+    path: reference_materials/case_study/MAINCASE.pdf
+    title: "Harvard Business School case (restricted)"
+    authors: [Harvard Business School]
+    doc_type: case_study
+    collection: reference
+    access: restricted
+    external_ai_processing: pending_authorization
+    ingest: false
+    notes: "Licensed HBS case. Never opened, parsed, embedded or sent to an external AI service until written authorization is confirmed."

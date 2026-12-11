@@ -1,0 +1,11 @@
+anthropic>=2.20
+openai>=3.0
+pymupdf>=1.26
+pymupdf4llm>=0.2
+numpy>=2.0
+python-dotenv>=1.0
+pyyaml>=6.0
+rich>=13.0
+prompt_toolkit>=3.0
+pytest>=8.0
+wordninja>=2.0
