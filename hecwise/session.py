@@ -21,6 +21,7 @@ class Turn:
     evidence_ids: list[str]
     ts: float
     verification: dict = field(default_factory=dict)
+    attachments: list[str] = field(default_factory=list)   # attachment ids sent with this message
 
 
 @dataclass
@@ -33,7 +34,8 @@ class Conversation:
     assumptions: dict = field(default_factory=dict)
     interventions: list[dict] = field(default_factory=list)
     pending_clarification: bool = False
-    owner: str = "local"          # placeholder for future user accounts / private spaces
+    owner: str = "local"          # user id (web) or "local" (CLI)
+    attachments: list[dict] = field(default_factory=list)  # private attachment metadata (AttachmentMeta dicts)
 
     def record_intervention(self, kind: str, detail: str = "") -> None:
         self.interventions.append({"ts": time.time(), "kind": kind, "detail": detail[:300]})
@@ -61,7 +63,8 @@ class Conversation:
     def from_dict(cls, data: dict) -> "Conversation":
         conv = cls(id=data["id"], created=data["created"], web_enabled=data.get("web_enabled", False),
                    assumptions=data.get("assumptions", {}), interventions=data.get("interventions", []),
-                   pending_clarification=data.get("pending_clarification", False), owner=data.get("owner", "local"))
+                   pending_clarification=data.get("pending_clarification", False), owner=data.get("owner", "local"),
+                   attachments=data.get("attachments", []))
         conv.turns = [Turn(**t) for t in data.get("turns", [])]
         conv.ledger = Ledger.from_dict(data.get("ledger", {}))
         return conv

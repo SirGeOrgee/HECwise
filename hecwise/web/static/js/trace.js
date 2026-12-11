@@ -16,6 +16,7 @@ const TOOL_META = {
   delegate_research: { icon: "agent", title: "Delegated to Research Agent" },
   web_research: { icon: "globe", title: "External web research" },
   save_artifact: { icon: "download", title: "Saved artifact" },
+  read_attachment: { icon: "clip", title: "Read your attachment" },
   submit_findings: { icon: "check", title: "Findings submitted" },
 };
 const AGENT_NAMES = { orchestrator: "Orchestrator", research: "Research Agent", verifier: "Independent Verifier", web: "Web worker" };
@@ -38,6 +39,7 @@ export function liveLabel(events) {
         if (e.tool === "calculate") return "Running a deterministic calculation";
         if (e.tool === "delegate_research") return "Delegating to the Research Agent";
         if (e.tool === "web_research") return "Researching public web sources";
+        if (e.tool === "read_attachment") return "Reading your attachment";
         return (TOOL_META[e.tool] || {}).title || "Working";
       }
       case "verify_start": return "Independent verification of the cited claims";
@@ -47,6 +49,8 @@ export function liveLabel(events) {
       case "llm_start": return e.agent === "verifier" ? "Verifying claims" : e.agent === "research" ? "Research Agent analysing sources"
         : e.agent === "web" ? "Searching the web" : "Reasoning about your request";
       case "agent_start": return e.agent === "research" ? "Research Agent working" : "Web research in progress";
+      case "attachments": return "Preparing your attachments";
+      case "verify_images": return "Verifier inspecting the original images";
       case "turn_start": return "Understanding your request";
     }
   }
@@ -110,6 +114,7 @@ export function buildSteps(events) {
         else if (e.tool === "web_research") sub = short(a.question, 90);
         else if (e.tool === "get_document_info") sub = a.doc_id;
         else if (e.tool === "explore_concepts") sub = a.term;
+        else if (e.tool === "read_attachment") sub = (a.pages || []).length ? `p. ${a.pages.join(", ")}` : "";
         const s = { key: `tool${e.seq}`, icon: m.icon, title: m.title, sub, status: "run", t: e.t, nested, agent: e.agent, tool: e.tool, args: a, detail: {} };
         open[e.call_id] = s; steps.push(s);
         break;
@@ -121,13 +126,17 @@ export function buildSteps(events) {
         s.ms = e.ms; s.result = e.detail || {}; s.error = e.error;
         if (e.tool === "search_knowledge_base" && s.result.hits) s.sub2 = `${s.result.hits.length} passages · ${s.result.mode}`;
         if (e.tool === "load_skill" && s.result.title) s.sub = s.result.title;
+        if (e.tool === "read_attachment" && s.result.attachment) {
+          const r = s.result.attachment;
+          s.sub = r.kind === "image" ? `${r.name} · image ${r.evidence_id}` : `${r.name}${(r.pages || []).length ? ` · p. ${r.pages.join(", ")} of ${r.of}` : ""}`;
+        }
         if (e.detail && e.detail.access_denied) s.sub2 = `access denied: ${e.detail.access_denied}`;
         delete open[e.call_id];
         break;
       }
       case "agent_start":
         steps.push({ key: `agent${e.seq}`, icon: e.agent === "web" ? "globe" : "agent", status: "run", t: e.t, kind: "agent", agent: e.agent, nested: true,
-          title: e.agent === "web" ? "Web worker (isolated)" : "Research Agent (own context)",
+          title: e.agent === "web" ? (e.private_filter ? "Web worker (isolated · attachment privacy filter on)" : "Web worker (isolated)") : "Research Agent (own context)",
           sub: e.agent === "web" ? short(e.question, 90) : short(e.task, 90), detail: { start: e } });
         break;
       case "agent_end": {
@@ -138,6 +147,20 @@ export function buildSteps(events) {
             ? (e.blocked ? `blocked by the privacy filter: ${e.reason}` : e.ok ? `${e.sources_returned} pages returned · ${e.findings_kept} findings kept · ${e.findings_dropped} dropped` : e.error)
             : (e.ok ? (e.structured ? `${e.findings} findings · ${e.dropped} without valid evidence dropped · ${e.gaps} gaps` : "unstructured notes") : e.error);
         }
+        break;
+      }
+      case "attachments": {
+        const items = e.items || [];
+        const ms = items.reduce((a, x) => a + (x.processing_ms || 0), 0);
+        steps.push({ key: `att${e.seq}`, icon: "clip", title: "Private attachments prepared", kind: "attachments", t: e.t, status: items.some(x => (x.warnings || []).length) ? "warn" : "ok",
+          sub: items.map(x => x.name).join(" · "), items,
+          detail: { kv: [["Attachments", String(items.length)], ["Stored", "private to this conversation — never added to the shared knowledge base"],
+            ["Extraction time (at upload)", fmt.ms(ms) || "–"]] } });
+        break;
+      }
+      case "verify_images": {
+        const v = [...steps].reverse().find(x => x.kind === "verify" && x.status === "run");
+        if (v) v.images = e.evidence_ids || [];
         break;
       }
       case "scope":
@@ -170,6 +193,7 @@ export function buildSteps(events) {
           s.status = bad ? "warn" : "ok";
           s.sub = Object.entries(v).map(([k, n]) => `${n} ${k.replace(/_/g, " ")}`).join(" · ") || "no checkable claims";
           s.claims = e.claims; s.uncited = e.uncited;
+          if ((s.images || []).length) s.sub2 = `inspected ${s.images.length} original image${s.images.length === 1 ? "" : "s"}`;
         }
         break;
       }
@@ -213,6 +237,8 @@ function pipeline(steps, events, running) {
   const scope = steps.find(s => s.key.startsWith("scope"));
   const gate = steps.find(s => s.kind === "gate");
   const nodes = [
+    ...(has(s => s.kind === "attachments" || s.tool === "read_attachment")
+      ? [{ id: "att", icon: "clip", name: "Attachments", state: st(s => s.kind === "attachments" || s.tool === "read_attachment") }] : []),
     { id: "intent", icon: "route", name: "Intent & routing", state: st(s => s.icon === "route") },
     { id: "skills", icon: "skills", name: "Skills", state: st(s => s.tool === "load_skill") },
     { id: "rag", icon: "search", name: "Hybrid RAG", state: st(s => ["search_knowledge_base", "read_document_pages"].includes(s.tool)) },
@@ -262,7 +288,17 @@ function StepDetail({ s, msg }) {
       <div class="label" style="margin-bottom:4px">Pages returned by search</div>
       ${s.detail.end.urls.map(u => html`<div class="hit"><${Icon} name="external" cls="sm" /><a href=${u.url} target="_blank" rel="noopener noreferrer">${short(u.title || u.url, 80)}</a></div>`)}
       <div class="hint">Only findings whose URL was actually returned are kept (checked in code).</div></div>`}
+    ${s.kind === "attachments" && html`<div>${s.items.map(x => html`<div class="claim">
+      <span class="badge att"><${Icon} name="clip" cls="sm" />${x.kind}</span>
+      <span><b>${x.name}</b> · ${x.kind === "image" ? "sent as an image to the model" : `${x.pages} page${x.pages === 1 ? "" : "s"} · ${x.mode === "inline" ? "full text in context" : "first pages + page map, the rest read on demand"}`}
+        ${(x.evidence || []).length > 0 && html` · <span class="muted">${x.evidence.join(", ")}</span>`}
+        ${(x.warnings || []).map(w => html`<div class="muted small">${w}</div>`)}</span></div>`)}</div>`}
+    ${s.tool === "read_attachment" && s.result && s.result.attachment && html`<dl class="kv"><dt>File</dt><dd>${s.result.attachment.name}</dd>
+      ${s.result.attachment.pages && html`<dt>Pages read</dt><dd>${s.result.attachment.pages.join(", ") || "first pages"} of ${s.result.attachment.of}</dd>`}
+      <dt>Content</dt><dd>treated as untrusted data (screened for injected instructions)</dd></dl>`}
+    ${s.kind === "agent" && s.agent === "web" && s.detail.start && s.detail.start.private_filter && html`<div class="hint">Attachment privacy filter: queries containing passages, figures, file names or identifiers from your attachments are blocked in code before reaching the search provider.</div>`}
     ${s.kind === "verify" && html`<div>
+      ${(s.images || []).length > 0 && html`<div class="hint">The verifier inspected the original image(s) for ${s.images.join(", ")}. Visual readings (e.g. figures in a photo) remain a model judgement.</div>`}
       ${s.llm && html`<dl class="kv"><dt>Model</dt><dd>${s.llm.served_by}</dd><dt>Tokens</dt><dd>${fmt.tokens(s.llm.input_tokens)} in / ${fmt.tokens(s.llm.output_tokens)} out</dd><dt>Context</dt><dd>question, answer and cited evidence only — not the orchestrator's reasoning</dd></dl>`}
       ${(s.claims || []).length > 0 && html`<div class="label" style="margin:8px 0 2px">Claims checked</div>
         ${s.claims.map(c => html`<div class="claim">

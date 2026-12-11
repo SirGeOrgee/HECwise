@@ -103,6 +103,28 @@ def dashboard(metrics, appdb, store, rng: str = "7d", sources: list[str] | None 
             where = "?"
         errors_by_where[where] = errors_by_where.get(where, 0) + 1
 
+    att = {"uploaded": 0, "rejected": events.get("attachment_rejected", 0), "deleted": events.get("attachment_deleted", 0),
+           "by_kind": {}, "pages": 0, "images": 0, "avg_processing_ms": None, "turns_with_attachments": 0,
+           "restricted_blocked": 0}
+    proc = []
+    for kind, detail in c.execute(f"SELECT kind, detail FROM events {w} AND kind IN "
+                                  "('attachment_uploaded', 'attachment_rejected', 'attachments_in_turn')", p):
+        try:
+            d = json.loads(detail)
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if kind == "attachment_uploaded":
+            att["uploaded"] += 1
+            att["by_kind"][d.get("kind", "?")] = att["by_kind"].get(d.get("kind", "?"), 0) + 1
+            att["pages"] += d.get("pages") or 0
+            att["images"] += d.get("images") or 0
+            proc.append(d.get("processing_ms") or 0)
+        elif kind == "attachment_rejected" and "restricted" in (d.get("reason") or ""):
+            att["restricted_blocked"] += 1
+        elif kind == "attachments_in_turn":
+            att["turns_with_attachments"] += 1
+    att["avg_processing_ms"] = round(sum(proc) / len(proc)) if proc else None
+
     turns = t[0] or 0
     app = appdb.stats(since)
     out = {
@@ -145,6 +167,7 @@ def dashboard(metrics, appdb, store, rng: str = "7d", sources: list[str] | None 
                         "cancelled_turns": events.get("turn_cancelled", 0),
                         "regenerations": interventions.get("regenerate", 0), "edits": interventions.get("edit", 0),
                         "interventions": interventions},
+        "attachments": {**att, "attachment_reads": tools.get("read_attachment", 0)},
         "timeline": timeline,
         "kb": store.stats(),
     }

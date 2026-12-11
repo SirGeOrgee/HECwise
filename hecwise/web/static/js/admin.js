@@ -106,6 +106,13 @@ export function RagopsPage() {
       <${Card} title="Web research" sub="Only when users enable Web access.">
         <dl class="kv small"><dt>Turns with web on</dt><dd>${data.web.turns_with_web_on}</dd><dt>Web research runs</dt><dd>${data.web.web_research_runs}</dd>
           <dt>Searches executed</dt><dd>${data.web.searches}</dd><dt>Queries blocked (privacy filter)</dt><dd>${data.web.outbound_blocked}</dd><dt>Web calls refused (web off)</dt><dd>${data.web.web_blocked}</dd></dl><//>
+      ${data.attachments && html`<${Card} title="Attachments" sub="Private files users attached to conversations (never added to the KB).">
+        <dl class="kv small"><dt>Uploaded</dt><dd>${data.attachments.uploaded}${Object.keys(data.attachments.by_kind || {}).length ? ` (${Object.entries(data.attachments.by_kind).map(([k, n]) => `${n} ${k}`).join(", ")})` : ""}</dd>
+          <dt>Rejected at upload</dt><dd>${data.attachments.rejected}${data.attachments.restricted_blocked ? ` · ${data.attachments.restricted_blocked} restricted document(s) blocked` : ""}</dd>
+          <dt>Pages / images extracted</dt><dd>${fmt.int(data.attachments.pages)} / ${fmt.int(data.attachments.images)}</dd>
+          <dt>Avg processing time</dt><dd>${data.attachments.avg_processing_ms == null ? "–" : fmt.ms(data.attachments.avg_processing_ms)}</dd>
+          <dt>Turns using attachments</dt><dd>${data.attachments.turns_with_attachments}</dd><dt>On-demand page reads</dt><dd>${data.attachments.attachment_reads}</dd>
+          <dt>Deleted by users</dt><dd>${data.attachments.deleted}</dd></dl><//>`}
       <${Card} title="Reliability" sub="Retries, fallbacks and safeguards.">
         <dl class="kv small"><dt>User regenerations</dt><dd>${data.reliability.regenerations}</dd><dt>Edited & re-run</dt><dd>${data.reliability.edits}</dd>
           <dt>Stopped by users</dt><dd>${data.reliability.cancelled_turns}</dd><dt>Model fallbacks</dt><dd>${data.reliability.model_fallbacks}</dd>

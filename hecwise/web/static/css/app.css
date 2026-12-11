@@ -317,7 +317,7 @@ button { cursor: pointer; }
 .menu .head { padding: 8px 10px 6px; font-size: 12px; color: var(--ink-3); }
 
 .main { position: relative; min-width: 0; height: 100%; display: flex; overflow: hidden; }
-.view { flex: 1; min-width: 0; height: 100%; overflow-y: auto; display: flex; flex-direction: column; scroll-behavior: smooth; }
+.view { flex: 1; min-width: 0; height: 100%; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; scroll-behavior: smooth; }
 .mobile-bar { display: none; }
 
 /* ------------------------------------------------------------- page scaffolding */
@@ -712,3 +712,59 @@ table.table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 }
 @media print { .sidebar, .composer-wrap, .chat-head, .panel, .ai-actions { display: none !important; } .shell { display: block; } }
 @media (forced-colors: active) { .cite, .badge, .quality { border: 1px solid CanvasText; } }
+
+/* Collapsed sidebar: let the user menu escape the narrow rail and open to its right. */
+.shell.collapsed .sidebar { overflow: visible; position: relative; z-index: 40; }
+.shell.collapsed .sb-foot .menu.up { left: calc(100% - 4px); right: auto; bottom: 8px; }
+@media (max-width: 860px) { .shell.collapsed .sidebar { overflow: hidden; } .shell.collapsed .sb-foot .menu.up { left: 10px; right: 10px; bottom: calc(100% + 6px); } }
+
+/* ------------------------------------------------------------- attachments (private, per conversation) */
+:root { --att: #0f6e6e; --att-soft: #e1f1ef; }
+[data-theme="dark"] { --att: #5ccfc6; --att-soft: #10302e; }
+.cite.att { background: var(--att-soft); color: var(--att); }
+.cite.att.gone { text-decoration: line-through; opacity: .7; }
+.badge.att { background: var(--att-soft); color: var(--att); }
+.badge.btnlike { border: 0; cursor: pointer; font: inherit; font-size: 12px; font-weight: 560; }
+.badge.btnlike:hover { box-shadow: inset 0 0 0 1px currentColor; }
+.src-chip.att:hover { border-color: var(--att); color: var(--att); }
+.src-card.deleted { cursor: default; opacity: .75; }
+.composer .att-row { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 14px 0; }
+.att-chip { display: inline-flex; align-items: center; gap: 9px; max-width: 280px; min-width: 0; padding: 6px 6px 6px 6px; border-radius: var(--r-md);
+  border: 1px solid var(--line-strong); background: var(--surface-2); font-size: 12.5px; color: var(--ink); animation: fade-up .2s var(--ease); }
+.att-chip .thumb { width: 36px; height: 36px; flex: none; border-radius: 7px; object-fit: cover; background: var(--surface-3); }
+.att-chip .ic { width: 36px; height: 36px; flex: none; border-radius: 7px; display: grid; place-items: center; background: var(--att-soft); color: var(--att); }
+.att-chip .meta { display: flex; flex-direction: column; min-width: 0; line-height: 1.3; }
+.att-chip .nm { font-weight: 560; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.att-chip .st { display: inline-flex; align-items: center; gap: 5px; color: var(--ink-3); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.att-chip .st .spinner { width: 10px; height: 10px; border-width: 1.5px; }
+.att-chip .x { flex: none; width: 24px; height: 24px; border: 0; border-radius: 6px; background: transparent; color: var(--ink-3); display: grid; place-items: center; cursor: pointer; }
+.att-chip .x:hover { background: var(--surface-3); color: var(--ink); }
+.att-chip .x:disabled { opacity: .4; cursor: default; }
+.att-chip.error { border-color: color-mix(in srgb, var(--bad) 45%, transparent); background: var(--bad-soft); }
+.att-chip.error .ic { background: transparent; color: var(--bad); }
+.att-chip.error .st { color: var(--bad); white-space: normal; }
+.att-chip.sent { cursor: pointer; padding: 4px 10px 4px 4px; max-width: 240px; background: var(--surface); }
+.att-chip.sent .thumb, .att-chip.sent .ic { width: 28px; height: 28px; }
+.att-chip.sent > .icon { margin-left: 4px; color: var(--att); }
+.att-chip.sent:hover:not(:disabled) { border-color: var(--att); }
+.att-chip.sent.deleted { cursor: default; opacity: .65; }
+.att-chip.sent.deleted .nm { text-decoration: line-through; }
+.att-chip.sent:disabled { cursor: default; }
+.msg-user { flex-wrap: wrap; }
+.msg-atts { flex-basis: 100%; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-bottom: 6px; }
+.toggle-pill.attach { padding: 0 13px 0 11px; }
+.toggle-pill.attach .icon { color: var(--att); }
+.toggle-pill.attach:hover:not(:disabled) { border-color: color-mix(in srgb, var(--att) 55%, transparent); background: var(--att-soft); color: var(--att); }
+.view.dropping { position: relative; }
+.drop-overlay { position: fixed; inset: 0; z-index: 70; pointer-events: none; display: grid; place-items: center;
+  background: color-mix(in srgb, var(--bg) 72%, transparent); backdrop-filter: blur(2px); animation: fade-up .15s var(--ease); }
+.drop-overlay > div { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 30px 46px; border-radius: var(--r-xl);
+  border: 2px dashed var(--att); background: var(--surface); color: var(--ink-2); box-shadow: var(--shadow-md, 0 10px 30px rgba(0,0,0,.12)); text-align: center; }
+.drop-overlay .icon { width: 30px; height: 30px; color: var(--att); }
+.drop-overlay b { font: 600 18px/1.3 var(--font-serif); color: var(--ink); }
+.drop-overlay span { font-size: 13px; color: var(--ink-3); }
+.att-image { flex: 1; overflow: auto; padding: 14px 18px; display: flex; align-items: flex-start; justify-content: center; }
+.att-image img { max-width: 100%; height: auto; border-radius: var(--r-sm); border: 1px solid var(--line); background: var(--surface-2); }
+.notice-list { margin: 0; padding-left: 18px; display: grid; gap: 10px; font-size: 14px; line-height: 1.5; color: var(--ink-2); }
+.notice-list b { color: var(--ink); }
+@media (max-width: 860px) { .att-chip { max-width: 100%; } }

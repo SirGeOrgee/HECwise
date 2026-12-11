@@ -13,16 +13,18 @@ from datetime import date
 from functools import partial
 
 from hecwise.agents import quality
+from hecwise.attachments import AttachmentContext
 from hecwise.agents.evidence import Evidence, cited_ids
 from hecwise.agents.loop import run_tool_loop
 from hecwise.agents.prompts import REVISION_INSTRUCTION
 from hecwise.agents.research import run_research
-from hecwise.agents.tools import ToolContext, Toolbox, definitions
+from hecwise.agents.tools import ToolContext, Toolbox, definitions, image_evidence_text, page_map
 from hecwise.agents.verifier import verify_answer
 from hecwise.agents.web import run_web_research
 from hecwise.llm.client import LLMError
 from hecwise.ops import trace
 from hecwise.ops.metrics import text_hash
+from hecwise.security.sanitize import wrap_untrusted
 from hecwise.session import Conversation, Turn
 
 STATUS_TEXT = {
@@ -77,11 +79,83 @@ def _session_state(conv: Conversation, web_enabled: bool, preferences: dict | No
     if lang in LANGUAGE_NAMES:
         lines.append(f"user_preferred_answer_language: {LANGUAGE_NAMES[lang]} (unless the user writes in another "
                      f"language or asks otherwise)")
+    live = [a for a in conv.attachments if not a.get("deleted")]
+    gone = [a for a in conv.attachments if a.get("deleted")]
+    if live:
+        lines.append("attachments (private files the user attached to this conversation; read with read_attachment, "
+                     "cite A#): " + "; ".join(f"{a['id']} = '{a['name']}' ({a['kind']}, "
+                                               + (f"{a['pages']} page(s)" if a['kind'] != 'image' else "image")
+                                               + ")" for a in live))
+    if gone:
+        lines.append("deleted attachments (content no longer available; do not use or cite): "
+                     + ", ".join(f"'{a['name']}'" for a in gone))
     if earlier:
         lines.append("evidence_ids_from_earlier_turns (citable; re-read if you need their text): " + ", ".join(earlier))
     if conv.pending_clarification:
         lines.append("note: your previous turn asked the user a clarifying question; this message is likely the answer.")
     return "<session_state>\n" + "\n".join(lines) + "\n</session_state>"
+
+
+INLINE_TOTAL_CHARS = 30000
+INLINE_DOC_CHARS = 12000
+MAX_INLINE_IMAGES = 6
+
+
+def _attachment_blocks(ctx, att: AttachmentContext, new_ids: list[str]) -> tuple[list[dict], list[dict]]:
+    """Content blocks for the files attached to THIS message: short documents inline (registered
+    as A# evidence), long ones as a page map plus the first page (rest via read_attachment), images
+    as image blocks. Returns (blocks, trace items)."""
+    metas = [att.get(i) for i in new_ids]
+    metas = [m for m in metas if m]
+    if not metas:
+        return [], []
+    text_total = sum(m.chars for m in metas if m.kind != "image")
+    blocks, items, n_images = [], [], 0
+    for m in metas:
+        item = {"id": m.id, "name": m.name, "kind": m.kind, "pages": m.pages, "evidence": [],
+                "processing_ms": m.processing_ms, "warnings": m.warnings[:3]}
+        if m.kind == "image":
+            ev = ctx.ledger.add_attachment(att_id=m.id, name=m.name, page=None, image=True,
+                                           text=image_evidence_text(m), turn=ctx.turn, origin="orchestrator")
+            block = att.image_block(m.id, m.images[0]) if m.images and n_images < MAX_INLINE_IMAGES else None
+            if block:
+                blocks += [{"type": "text", "text": f"[{ev.id}] Attached image '{m.name}' (attachment_id={m.id}):"},
+                           block]
+                n_images += 1
+            item.update(mode="image", evidence=[ev.id])
+            items.append(item)
+            continue
+        pages = att.pages(m.id)
+        inline = text_total <= INLINE_TOTAL_CHARS or m.chars <= INLINE_DOC_CHARS
+        shown = range(1, len(pages) + 1) if inline else range(1, min(2, len(pages)) + 1)
+        parts = []
+        for n in shown:
+            ev = ctx.ledger.add_attachment(att_id=m.id, name=m.name, page=n, text=pages[n - 1], image=False,
+                                           turn=ctx.turn, origin="orchestrator")
+            item["evidence"].append(ev.id)
+            parts.append(f"[{ev.id}] attachment '{m.name}' | attachment_id={m.id} | p. {n} of {len(pages)}\n"
+                         + (pages[n - 1] or "(no text on this page)"))
+        if not inline:
+            parts.append(f"(Only the first page(s) are shown. '{m.name}' has {len(pages)} pages: use "
+                         f"read_attachment(attachment_id='{m.id}', pages=[...]) for the parts you need.)\n"
+                         "Page map:\n" + page_map(pages))
+        if m.warnings:
+            parts.append("Processing notes: " + " ".join(m.warnings))
+        blocks.append({"type": "text", "text": wrap_untrusted("\n\n---\n\n".join(parts), "user_attachment")})
+        for f in [f for f in m.images if f.startswith("page-")]:
+            if n_images >= MAX_INLINE_IMAGES:
+                break
+            n = int(f[5:].split(".")[0])
+            ev = ctx.ledger.add_attachment(att_id=m.id, name=m.name, page=n, text=pages[n - 1] if n <= len(pages)
+                                           else "", image=False, turn=ctx.turn, origin="orchestrator")
+            block = att.image_block(m.id, f)
+            if block:
+                blocks += [{"type": "text", "text": f"[{ev.id}] Image of page {n} of '{m.name}' (no text layer):"},
+                           block]
+                n_images += 1
+        item["mode"] = "inline" if inline else "page map + on demand"
+        items.append(item)
+    return blocks, items
 
 
 def _history(conv: Conversation, max_turns: int) -> list[dict]:
@@ -122,7 +196,8 @@ def _verify_reason(do_verify: bool, force: bool, scope: str, det, mode: str) -> 
 
 
 def run_turn(engine, conv: Conversation, user_text: str, status=lambda m: None,
-             force_verify: bool = False, preferences: dict | None = None) -> TurnResult:
+             force_verify: bool = False, preferences: dict | None = None,
+             attachment_ids: list[str] | None = None) -> TurnResult:
     rt = engine.runtime
     s = rt.settings
     turn_id = uuid.uuid4().hex[:12]
@@ -144,11 +219,23 @@ def run_turn(engine, conv: Conversation, user_text: str, status=lambda m: None,
     ctx.agent("orchestrator")
     ctx.research_fn = partial(run_research, ctx)
     ctx.web_fn = partial(run_web_research, ctx)
+    att_store = getattr(engine, "attachments", None)
+    ctx.attachments = AttachmentContext(att_store, conv.owner, conv.attachments) \
+        if (att_store is not None and conv.attachments) else None
+    attachment_ids = [a for a in (attachment_ids or []) if ctx.attachments and ctx.attachments.get(a)]
     toolbox = Toolbox(ctx, origin="orchestrator")
-    tools = definitions("orchestrator", web_enabled)
+    tools = definitions("orchestrator", web_enabled, attachments=bool(ctx.attachments))
     messages = _history(conv, s.limits.get("history_turns", 12))
+    att_blocks, att_items = _attachment_blocks(ctx, ctx.attachments, attachment_ids) if attachment_ids else ([], [])
+    if att_items:
+        trace.emit("attachments", items=att_items)
+        rt.metrics.event("attachments_in_turn", {"n": len(att_items),
+                                                 "kinds": sorted({i["kind"] for i in att_items}),
+                                                 "images": sum(1 for i in att_items if i["kind"] == "image"),
+                                                 "inline_pages": sum(len(i["evidence"]) for i in att_items
+                                                                     if i["kind"] != "image")})
     messages.append({"role": "user", "content": [
-        {"type": "text", "text": _session_state(conv, web_enabled, preferences)},
+        {"type": "text", "text": _session_state(conv, web_enabled, preferences)}, *att_blocks,
         {"type": "text", "text": user_text}]})
     models = s.models
     loop_kwargs = dict(llm=rt.llm, model=models["orchestrator"], effort=models.get("orchestrator_effort", "medium"),
@@ -173,7 +260,7 @@ def run_turn(engine, conv: Conversation, user_text: str, status=lambda m: None,
             conv.turns.append(Turn(user=user_text, answer=result.answer, scope=result.scope,
                                    quality_status=result.quality_status,
                                    evidence_ids=[e.id for e in result.sources], ts=time.time(),
-                                   verification=result.verification))
+                                   verification=result.verification, attachments=list(attachment_ids)))
             conv.pending_clarification = result.scope == "needs_clarification"
         engine.persist(conv)
         return result
@@ -305,6 +392,10 @@ def run_turn(engine, conv: Conversation, user_text: str, status=lambda m: None,
         qstatus = "general_knowledge" if scope not in {"conversational"} else "no_claims"
     else:
         qstatus = "deterministic_only"
+    if any(e.kind == "attachment" and e.media == "image" for e in cited):
+        warnings.append("Statements about images were checked by the verifier looking at the image itself; visual "
+                        "readings (small print, handwriting, charts) can still be wrong." if do_verify and report
+                        else "Statements about images were not independently verified.")
     trace.emit("final_gate", status=qstatus, invalid_removed=det.invalid_citations,
                unresolved=verification.get("unresolved", 0), corrected=verification.get("corrected", 0),
                sources=len(cited))

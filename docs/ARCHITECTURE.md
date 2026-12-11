@@ -164,6 +164,12 @@ browser (Preact SPA, no build step)                    python -m hecwise web  (F
   - `GET /api/runs/{id}/events?after=n` streams events by SSE and can replay them after a reconnect.
   - `POST /api/runs/{id}/cancel` sets the cancellation flag. It is checked before every model call, between stream events and at each loop iteration.
   - The final answer is delivered only after the quality gate. A cancelled turn is not saved.
+- **Private attachments.** (`hecwise/attachments.py`; no new agent, table or index)
+  - Upload: `POST /api/conversations/{id}/attachments` validates by content (magic bytes, Office zip limits, macros refused), checks the SHA-256 against restricted manifest documents, extracts text per page or sheet, and renders image-only PDF pages. Files go to `data/attachments/<user>/<id>/`; metadata lives in the conversation state. Nothing is embedded or written to the knowledge store.
+  - A turn: `run_turn(attachment_ids=…)` builds an `AttachmentContext` limited to this conversation's live files. Small documents enter the prompt as `A#` evidence (ledger kind `attachment`), long ones as first pages plus a page map, images as image blocks. The `read_attachment` tool gives the orchestrator and research agent further pages and earlier files, wrapped as untrusted content.
+  - Checks: the citation checks treat `A#` like `E#` (quotes checked against text pages); the verifier receives the original images for image evidence; the final gate adds a note when an answer rests on a visual reading. The web worker passes the attachment texts and names to `check_outbound_query`, which blocks queries that carry them.
+  - Trace and RAGOps: an `attachments` event (files, mode, extraction time, warnings), `read_attachment` tool events and `verify_images`; RAGOps aggregates `attachment_uploaded` / `attachment_rejected` / `attachment_deleted` / `attachments_in_turn` events.
+  - Deletion removes the files, scrubs ledger texts (`unavailable`) and stored message passages, and flags the message chips as deleted.
 - **Authentication and authorization (server-side).**
   - Passwords are hashed with scrypt.
   - The session is a random token, stored only as a SHA-256 hash, in an `HttpOnly; SameSite=Strict` cookie, with a 12 h idle timeout and a 7 d maximum.

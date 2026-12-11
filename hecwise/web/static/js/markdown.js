@@ -4,13 +4,13 @@
 import { marked } from "../vendor/marked.esm.js";
 import DOMPurify from "../vendor/purify.es.mjs";
 
-const CITE_RX = /^\[((?:[EWC]\d+)(?:\s*[,;]\s*[EWC]\d+)*)\]/;
+const CITE_RX = /^\[((?:[EWCA]\d+)(?:\s*[,;]\s*[EWCA]\d+)*)\]/;
 
 marked.use({
   gfm: true, breaks: false,
   extensions: [{
     name: "cite", level: "inline",
-    start(src) { const i = src.search(/\[[EWC]\d/); return i < 0 ? undefined : i; },
+    start(src) { const i = src.search(/\[[EWCA]\d/); return i < 0 ? undefined : i; },
     tokenizer(src) {
       const m = CITE_RX.exec(src);
       if (m) return { type: "cite", raw: m[0], ids: m[1].split(/\s*[,;]\s*/) };

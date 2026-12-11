@@ -66,8 +66,12 @@ def run_web_research(ctx, *, question: str, origin: str) -> str:
     rt = ctx.runtime
     ctx.agent("web")
     protected = [e.text for e in ctx.ledger.items.values() if e.kind == "kb"]
-    ok, reason = check_outbound_query(question, protected, rt.manifest.restricted_terms())
-    trace.emit("agent_start", agent="web", question=question[:300])
+    att = getattr(ctx, "attachments", None)
+    private_texts = att.private_texts() if att else []
+    private_names = [m.name for m in att.metas.values()] if att else []
+    ok, reason = check_outbound_query(question, protected, rt.manifest.restricted_terms(),
+                                      private_texts=private_texts, private_names=private_names)
+    trace.emit("agent_start", agent="web", question=question[:300], private_filter=bool(att))
     if not ok:
         rt.metrics.event("outbound_blocked", {"reason": reason, "agent": origin})
         trace.emit("agent_end", agent="web", ok=False, blocked=True, reason=reason)

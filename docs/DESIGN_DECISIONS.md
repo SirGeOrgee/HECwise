@@ -115,6 +115,13 @@ Roles, conversation ownership, document eligibility, the web switch, quotas, the
 - The switch refuses restricted documents and documents not authorized for external AI processing.
 - Granting that authorization remains a deliberate edit of the manifest by the data owner.
 
+### 15. Attachments as private evidence, not as knowledge-base documents
+Uploaded files extend one conversation; they never modify the shared KB, which only administrators manage.
+- **No embedding, no new agent.** Files are small and conversation-scoped, so pages are given directly (inline, or on demand through one new tool) instead of being indexed. This keeps the KB, the hybrid RAG and the agents unchanged and makes deletion complete.
+- **Scope stays about the request.** The Scope Gate judges whether the task relates to the course (e.g. "analyse this memo with the variance-analysis method"), not whether the file is a course document.
+- **Controls in code.** Ownership, the notice acknowledgement, type and size limits, the restricted-hash block, the per-conversation limit and the outbound query filter are enforced by the server. The filter is deliberately conservative: it can block a harmless query, never the reverse by design.
+- **Distinct citations.** `A#` keeps attachment evidence separate from course (`E#`) and web (`W#`) sources in the answer, the source panel and the verifier.
+
 ## Limitations (honest list)
 
 - **Small corpus.** There are 18 documents (16 course documents plus the case brief and the group report). Many professional questions will fall under "insufficient evidence" or general knowledge. That is by design, but it limits usefulness.
@@ -130,6 +137,14 @@ Roles, conversation ownership, document eligibility, the web switch, quotas, the
 - **Cancelled turns.** Tokens of a model call interrupted mid-stream are not recorded in RAGOps, so the cost of stopped answers is slightly under-reported.
 - **Transient API retries** happen inside the Anthropic SDK and are not individually observable. RAGOps reports server-side model fallbacks, user regenerations and errors instead.
 - **Knowledge map.** It is derived from curated manifest topics and skill sources, not from the documents' content. It shows only what the metadata states.
+- **Attachments.**
+  - No `.doc`, `.xls` or HEIC; Excel formulas are not recalculated (the cached values are read, with a warning); embedded images inside Word files are not analysed.
+  - At most 5 image-only PDF pages per file are rendered for vision; further scanned pages are not readable.
+  - Attachments are not semantically searched: the agents read them page by page. Very long files therefore cost more tokens per turn than KB retrieval.
+  - Readings of photos and screenshots are model judgements. The verifier checks them against the image, but this is still an LLM check; the answer says so.
+  - The outbound web filter is heuristic (n-grams, figures, file-name words, identifiers): it can block harmless queries, and a paraphrase that shares none of these signals is not detected.
+  - Answers given before an attachment was deleted keep their text, which may contain derived information. The note says so; the text is not rewritten.
+  - The CLI has no attach command; attachments are a web-app feature.
 - **Browser PDF viewer.** The PDF view uses the browser's built-in viewer (`#page=N`). The page-text tab is the fallback and highlights the cited passage.
 
 ## Open issues and next steps

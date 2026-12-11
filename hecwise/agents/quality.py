@@ -103,6 +103,8 @@ def run_checks(answer: str, ledger: Ledger, store=None) -> DeterministicReport:
         ids = ID_RX.findall(cm.group(1))
         if any(i.startswith("W") for i in ids):
             continue  # web quotes are checked against snippets by the verifier
+        if any(ledger.get(i) and ledger.get(i).media == "image" for i in ids):
+            continue  # quotes read from an image are checked visually by the verifier
         hay = _evidence_texts(ids, ledger, store)
         if hay and _norm(quote).strip(" .,") not in hay:
             rep.quote_failures.append(f'"{quote[:120]}" [{", ".join(ids)}]')
@@ -110,7 +112,8 @@ def run_checks(answer: str, ledger: Ledger, store=None) -> DeterministicReport:
     # numeric grounding hints: numbers in sentences that cite internal sources
     for sentence in re.split(r"(?<=[.!?;\n])\s+", answer):
         ids = [i for i in cited_ids(sentence) if ledger.get(i)]
-        kb_ids = [i for i in ids if i.startswith("E")]
+        kb_ids = [i for i in ids if i.startswith("E")
+                  or (i.startswith("A") and ledger.get(i).media == "text" and not ledger.get(i).unavailable)]
         if not kb_ids or any(i.startswith("C") for i in ids):
             continue
         hay = _evidence_texts(kb_ids, ledger, store).replace(" ", "")

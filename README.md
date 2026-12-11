@@ -84,7 +84,8 @@ The server binds to `127.0.0.1` and warns if you pass another `--host`. Do not e
 **Students:**
 - **Chat.** Conversations are persistent, searchable, renameable and deletable. Answers render markdown, math (KaTeX), tables, code and Mermaid diagrams. From an answer you can copy, regenerate, edit-and-rerun, rate it, or stop it while it runs.
 - **Composer toggles.** **Web** is off by default and enforced by the server. **Workflow** shows the real execution trace, step by step.
-- **Citations.** Clickable `E#` / `W#` / `C#` citations open a source panel. From there the PDF viewer opens at the cited page, or a page-text view highlights the passage.
+- **Attachments.** Attach PDF, Word (.docx), Excel (.xlsx), CSV, text and images (PNG, JPEG, WebP, GIF) with the paperclip, by drag-and-drop, or by pasting a screenshot. Files are private to the conversation and never added to the shared knowledge base (see "Attachments" below).
+- **Citations.** Clickable `E#` (course) / `A#` (your attachment) / `W#` (web) / `C#` (calculation) citations open a source panel. From there the PDF viewer opens at the cited page, or a page-text view highlights the passage.
 - **Library pages:**
   - Prompt Library (10 categories, editable templates)
   - Knowledge Base catalogue and knowledge map
@@ -96,6 +97,15 @@ The server binds to `127.0.0.1` and warns if you pass another `--host`. Do not e
 - **Users:** create, change role, disable, reset password, and an audit log.
 - **Knowledge Base Management:** status, eligibility, the ingest switch (locked for restricted documents), incremental or forced reindex with a live log, and PDF upload with an authorization attestation.
 - **Health & Evaluations:** checks, runtime overrides (global web switch, verification mode, student quotas), A/B/C results and the technical event log.
+
+### Attachments
+
+- **Formats and limits:** PDF, DOCX, XLSX, CSV, TXT/MD, PNG, JPEG, WebP, GIF; 20 MB per file, 150 pages, 10 attachments per conversation. `.doc`, `.xls`, macro-enabled Office files and HEIC are refused with an explanation.
+- **Privacy:** a one-time notice explains the handling before the first upload (the server refuses uploads with `428` until it is accepted). Files live in `data/attachments/<user>/<id>/` (git-ignored), only the owner can read them, and they are never embedded or indexed into the shared KB.
+- **How they are used:** small documents go into the turn as `A#` evidence; long ones send the first pages and a page map, and the agents read further pages with the `read_attachment` tool (also for follow-up questions). Images and image-only PDF pages are sent to the vision-capable models; the independent verifier also receives the original images it has to check.
+- **Restricted documents:** a file whose SHA-256 matches a manifest document that is not authorized for external AI processing (e.g. MAINCASE) is refused; it is hashed locally, never parsed.
+- **Web search:** when a conversation has attachments, outbound web queries carrying passages, figures, file-name words, e-mail addresses or IBANs from the files are blocked in code.
+- **Deletion:** removing an attachment deletes the original, its extracted text and images, and scrubs its passages from the conversation state and stored sources. Earlier answers are kept; their `A#` citations are marked as deleted, with a note that the answer may still contain derived information. Deleting the conversation or the account removes all its files.
 
 Answers appear only after the quality gate. Progress is streamed live (Server-Sent Events), but a draft is never shown as if it were verified.
 
@@ -154,7 +164,7 @@ The current decisions:
 ## Tests
 
 ```bash
-pytest -q                                   # 64 offline tests (deterministic, mocked LLM, web API), about 15 s, no API cost
+pytest -q                                   # 78 offline tests (deterministic, mocked LLM, web API), about 15 s, no API cost
 HECWISE_E2E=1 pytest tests/test_e2e.py -v   # 6 real end-to-end API tests (about $1)
 ```
 
@@ -167,12 +177,15 @@ HECWISE_E2E=1 pytest tests/test_e2e.py -v   # 6 real end-to-end API tests (about
 - upload attestation
 - safe manifest editing
 
+`tests/test_attachments.py` covers validation (magic bytes, refused types, zip bombs, macros), extraction of every format, the restricted-hash block, privacy notice and isolation, the per-conversation limit, `A#` citations, image blocks, follow-up reads with `read_attachment`, deletion scrubbing and the private web-query filter.
+
 The mocked tests cover control flow and the deterministic controls. They do not test answer quality: the evaluation does that (see [docs/EVALUATION.md](docs/EVALUATION.md)).
 
 ## Project layout
 
 ```
 hecwise/
+  attachments.py       private chat attachments: validation, extraction, per-user store, per-turn access
   engine.py            backend facade (the CLI or a future web API only talk to this)
   agents/              orchestrator pipeline, research agent, verifier, web worker, tool layer,
                        evidence ledger, deterministic quality checks, prompts, agent loop
@@ -195,7 +208,7 @@ eval/dataset.jsonl     37 evaluation items with reference answers and expected s
 docs/                  architecture, design decisions, evaluation, requirements coverage
 ```
 
-Data that never goes to Git: `.env`, `knowledge_base/`, `reference_materials/`, `data/` (index, RAGOps database, web accounts and conversations in `app.sqlite`), `outputs/` and `eval/results/`.
+Data that never goes to Git: `.env`, `knowledge_base/`, `reference_materials/`, `data/` (index, RAGOps database, web accounts and conversations in `app.sqlite`, private attachments in `data/attachments/`), `outputs/` and `eval/results/`.
 
 ## Documentation
 

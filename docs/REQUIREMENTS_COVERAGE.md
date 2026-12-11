@@ -34,7 +34,6 @@ The status column means: ✅ implemented and exercised (by tests and/or real run
 | 14 | Human-validated results | ⏸ | the CSV has manual-review columns; the team must fill them in |
 | 15 | Secrets, documents, indexes, logs and conversations out of Git; strengthened `.gitignore`; nothing pushed | ✅ | `.gitignore`; no commit or push was made |
 | 15 | Architecture ready for accounts, private spaces and a web UI, without enterprise infrastructure now | ✅ | `owner` field, single access-check point, facade API |
-| 16 | README, architecture, decisions, limitations, coverage | ✅ | this folder |
 
 ## Web application specification
 
@@ -52,7 +51,16 @@ The status column means: ✅ implemented and exercised (by tests and/or real run
 | 9 | Skills page: cards, examples launch a conversation; automatic selection preserved | ✅ | `config/skill_cards.yaml`, SkillsPage; the orchestrator still selects skills itself |
 | 10 | Real authentication, persistent user DB, student and admin roles enforced by the backend, demo accounts via an init procedure, no hardcoded passwords, secure hashing, sessions, isolation | ✅ | `appdb.py`, `passwords.py` (scrypt), `python -m hecwise users init`; `test_web.py` (auth, rate limit, CSRF, roles, isolation) |
 | 11 | Admin RAGOps dashboard on real data only: usage, models, agents, skills, tools, retrieval, verification, refusals, web, tokens, cost, latency, errors, KB health, evaluations; filters, ranges, drill-down; real usage vs tests vs evaluations; empty states; students see their own statistics | ◐ | `web/ragops.py`, `admin.js`, Settings → My usage. Limitation: SDK-internal retries are not observable |
-| 12 | HTTP backend for all functions, SSE, persistent DB, reuse of existing DBs with migration, server-side enforcement, credentials server-side | ✅ | `server.py` (44 API routes plus static), `metrics._migrate` / `_backfill_sources` |
+| 12 | HTTP backend for all functions, SSE, persistent DB, reuse of existing DBs with migration, server-side enforcement, credentials server-side | ✅ | `server.py` (49 API routes plus static), `metrics._migrate` / `_backfill_sources` |
 | 13 | Security review | ✅ | CSP without `unsafe-eval` (confirmed in the browser: Playwright's string-eval was blocked), CSRF, cookie flags, path confinement, upload magic bytes and attestation, rate limiting, audit log, no secrets sent to the browser |
 | 14 | Browser testing within a reasonable budget | ✅ | Playwright and Edge against the live server with real APIs: 29/29 checks, $0.54 of API usage (RAGOps, source = test) |
 | 15 | Deliverables: startup, URL, login init, README and architecture docs, tests, limitations | ✅ | README "Web application", ARCHITECTURE.md, DESIGN_DECISIONS.md §13–14 and limitations |
+| 16 | README, architecture, decisions, limitations, coverage | ✅ | this folder |
+| 17 | Attachments: PDF, Word, spreadsheets, text, screenshots and photos via button, drag-and-drop and paste; previews, status, removal | ✅ | `hecwise/attachments.py`, composer in `chat.js`; browser-tested (paste, drop and button paths) |
+| 17 | Private to the conversation, never added to the shared KB; access control, validation, privacy notice, deletion | ✅ | `service.add_attachment` / `delete_attachment`, `428` until the notice is accepted; `tests/test_attachments.py` |
+| 17 | Scope Gate judges the request, not whether the file is a course document | ✅ | orchestrator prompt "Attachments" section; browser test: a non-course memo analysed with the course's workflow method |
+| 17 | Follow-ups about earlier attachments; distinct `A#` citations | ✅ | `read_attachment` tool; browser test: follow-up answered from page 2 of a file sent two turns earlier |
+| 17 | Verifier inspects original images; limitations stated | ✅ | `verifier.py` image blocks, final-gate note; DESIGN_DECISIONS limitations |
+| 17 | Restricted documents blocked; conservative outbound web policy | ✅ | SHA-256 block (MAINCASE hashed locally, never parsed: refused in the browser test); `check_private_query` |
+| 17 | Show Flow and RAGOps integration | ✅ | `attachments` / `read_attachment` / `verify_images` trace steps and pipeline node; RAGOps "Attachments" card |
+| 17 | End-to-end testing within $0.50–1 | ✅ | Playwright and Edge, real APIs: 23 of 26 checks passed on the first run. Two failures were product issues, now fixed and re-verified (a stale pending chip, covered by a new regression test, and composer clipping caused by horizontal overflow); the third was a test filter. Cost $0.57 (RAGOps, source = test) |

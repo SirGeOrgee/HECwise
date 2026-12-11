@@ -9,6 +9,7 @@ from hecwise.agents.orchestrator import TurnResult, run_turn
 from hecwise.agents.prompts import ORCHESTRATOR
 from hecwise.agents.tools import ToolContext
 from hecwise.agents.verifier import verify_answer
+from hecwise.attachments import AttachmentContext, AttachmentStore, blocked_hashes_from_manifest
 from hecwise.kb.ingest import ingest
 from hecwise.runtime import Runtime, build_runtime
 from hecwise.session import Conversation, Turn, list_conversations
@@ -20,6 +21,9 @@ class HECwise:
         self.runtime = runtime or build_runtime()
         self.skills = skills or SkillRegistry()
         self.system_prompt = ORCHESTRATOR.format(skill_catalog=self.skills.catalog("orchestrator"))
+        manifest = self.runtime.manifest
+        self.attachments = AttachmentStore(self.runtime.settings.data_dir / "attachments",
+                                           blocked_hashes=lambda: blocked_hashes_from_manifest(manifest))
 
     # ------------------------------------------------------------ conversations
     def new_conversation(self) -> Conversation:
@@ -34,8 +38,9 @@ class HECwise:
         return list_conversations(self.runtime.settings.conversations_dir)
 
     def chat(self, conv: Conversation, message: str, status=lambda m: None, force_verify: bool = False,
-             preferences: dict | None = None) -> TurnResult:
-        return run_turn(self, conv, message, status=status, force_verify=force_verify, preferences=preferences)
+             preferences: dict | None = None, attachments: list[str] | None = None) -> TurnResult:
+        return run_turn(self, conv, message, status=status, force_verify=force_verify, preferences=preferences,
+                        attachment_ids=attachments)
 
     def persist(self, conv: Conversation) -> None:
         """Save conversation state. The CLI stores JSON files; the web server overrides this
@@ -71,6 +76,8 @@ class HECwise:
         rt.metrics.begin_turn(f"verify-{int(time.time())}", conv.id)
         ctx = ToolContext(runtime=rt, skills=self.skills, ledger=conv.ledger, turn=len(conv.turns),
                           web_enabled=conv.web_enabled, status=status)
+        if conv.attachments:
+            ctx.attachments = AttachmentContext(self.attachments, conv.owner, conv.attachments)
         det = quality.run_checks(last.answer, conv.ledger, rt.store)
         report = verify_answer(ctx, question=last.user, answer=last.answer, det_report_text=det.as_text())
         conv.record_intervention("verification_requested")

@@ -4,6 +4,17 @@ import { Icon } from "./icons.js";
 import { renderMarkdown, enhance } from "./markdown.js";
 import { Trace, liveLabel } from "./trace.js";
 import { savePrefs, refreshConversations } from "./actions.js";
+import { openAttachment, attIcon, DELETED_NOTE } from "./sources.js";
+
+// Accepted attachment types (validated again, by content, on the server).
+const ATT_EXT = ["pdf", "docx", "xlsx", "csv", "txt", "md", "png", "jpg", "jpeg", "webp", "gif"];
+const ATT_ACCEPT = ".pdf,.docx,.xlsx,.csv,.txt,.md,.png,.jpg,.jpeg,.webp,.gif";
+const ATT_MAX_MB = 20, ATT_MAX = 10;
+const DEFAULT_ATT_PROMPT = "Please analyse the attached file(s): summarize the key content and anything relevant to the course.";
+const extOf = n => (n.includes(".") ? n.split(".").pop() : "").toLowerCase();
+const kindOf = ext => ["png", "jpg", "jpeg", "webp", "gif"].includes(ext) ? "image" : ext === "xlsx" ? "xlsx" : ext === "csv" ? "csv" : ext === "pdf" ? "pdf" : ext === "docx" ? "docx" : "text";
+const attUrl = (cid, id) => `/api/conversations/${encodeURIComponent(cid)}/attachments/${id}/file`;
+let attSeq = 0;
 
 const pendingRuns = {};   // convId -> {runId, userText} handed over when a new chat is created
 
@@ -24,9 +35,11 @@ function QualityBadge({ status }) {
 
 function SourceChips({ msg }) {
   const src = msg.sources || [];
+  const att = src.filter(s => s.kind === "attachment").length;
   const kb = src.filter(s => s.kind === "kb").length, web = src.filter(s => s.kind === "web").length, calc = src.filter(s => s.kind === "calc").length;
   const open = () => store.set({ panel: { kind: "sources", msg, sel: src[0] && src[0].id } });
   return html`
+    ${att > 0 && html`<button class="src-chip att" onClick=${open}><${Icon} name="clip" cls="sm" /><span class="n">${att}</span> attachment source${att > 1 ? "s" : ""}</button>`}
     ${kb > 0 && html`<button class="src-chip" onClick=${open}><${Icon} name="book" cls="sm" /><span class="n">${kb}</span> course source${kb > 1 ? "s" : ""}</button>`}
     ${web > 0 && html`<button class="src-chip" onClick=${open}><${Icon} name="globe" cls="sm" /><span class="n">${web}</span> web source${web > 1 ? "s" : ""}</button>`}
     ${calc > 0 && html`<button class="src-chip" onClick=${open}><${Icon} name="calculator" cls="sm" /><span class="n">${calc}</span> calculation${calc > 1 ? "s" : ""}</button>`}`;
@@ -43,8 +56,10 @@ function Answer({ msg }) {
       const id = b.dataset.cite;
       const s = (msg.sources || []).find(x => x.id === id);
       if (!ids.has(id)) { b.classList.add("missing"); b.title = "Source not available"; return; }
-      b.classList.add(s.kind === "web" ? "web" : s.kind === "calc" ? "calc" : "kb");
-      b.title = s.kind === "kb" ? `${s.citation || s.title}, p. ${s.page}` : s.kind === "web" ? (s.title || s.url) : "Deterministic calculation";
+      b.classList.add(s.kind === "web" ? "web" : s.kind === "calc" ? "calc" : s.kind === "attachment" ? "att" : "kb");
+      if (s.unavailable) b.classList.add("gone");
+      b.title = s.kind === "kb" ? `${s.citation || s.title}, p. ${s.page}` : s.kind === "web" ? (s.title || s.url)
+        : s.kind === "attachment" ? (s.unavailable ? `${s.title} — deleted attachment` : `Your attachment: ${s.title}${s.page ? `, p. ${s.page}` : ""}`) : "Deterministic calculation";
     });
     enhance(el);
   }, []);
@@ -55,7 +70,15 @@ function Answer({ msg }) {
   return html`<div class="prose" ref=${ref} onClick=${onClick} dangerouslySetInnerHTML=${{ __html: htmlStr }}></div>`;
 }
 
-function UserMessage({ msg, busy, onEdit }) {
+function MsgAttachments({ items, cid }) {
+  if (!items || !items.length) return null;
+  return html`<div class="msg-atts">${items.map(a => html`<button class=${"att-chip sent" + (a.deleted ? " deleted" : "")} disabled=${a.deleted || !cid}
+      data-tip=${a.deleted ? DELETED_NOTE : "Open attachment"} onClick=${() => openAttachment(a.id, 1)}>
+    ${a.kind === "image" && !a.deleted && cid ? html`<img class="thumb" src=${attUrl(cid, a.id)} alt="" loading="lazy" />` : html`<${Icon} name=${attIcon(a.kind)} cls="sm" />`}
+    <span class="nm">${a.name}</span>${a.deleted && html`<span class="st">deleted</span>`}</button>`)}</div>`;
+}
+
+function UserMessage({ msg, busy, onEdit, cid }) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(msg.user_text);
   if (editing) return html`<div class="msg-user"><div class="edit-box">
@@ -65,6 +88,7 @@ function UserMessage({ msg, busy, onEdit }) {
       <button class="btn sm primary" disabled=${!text.trim() || busy} onClick=${() => { setEditing(false); onEdit(text.trim()); }}>Save & regenerate</button>
     </div></div></div>`;
   return html`<div class="msg-user">
+    <${MsgAttachments} items=${msg.attachments} cid=${cid} />
     <div class="uacts">${!busy && html`<button class="icon-btn" aria-label="Edit message" data-tip="Edit and regenerate" onClick=${() => setEditing(true)}><${Icon} name="edit" cls="sm" /></button>`}</div>
     <div class="bubble">${msg.user_text}</div></div>`;
 }
@@ -96,12 +120,12 @@ function AssistantMessage({ msg, flowOn, busy, isLast, onRegenerate, onFeedback 
     </div></div>`;
 }
 
-function LiveTurn({ run, flowOn, onStop, onRetry }) {
+function LiveTurn({ run, flowOn, onStop, onRetry, cid }) {
   const [now, setNow] = useState(Date.now());
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 500); return () => clearInterval(t); }, []);
   const elapsed = (now - run.started) / 1000;
   return html`<div class="turn">
-    <div class="msg-user"><div class="bubble">${run.userText}</div></div>
+    <div class="msg-user"><${MsgAttachments} items=${run.atts} cid=${cid} /><div class="bubble">${run.userText}</div></div>
     <div class="msg-ai"><img class="ai-mark" src="/static/img/mark.svg" alt="" />
       <div class="ai-body">
         ${run.status === "running" && html`<div class="live" aria-live="polite">
@@ -118,17 +142,57 @@ function LiveTurn({ run, flowOn, onStop, onRetry }) {
 }
 
 // ------------------------------------------------------------------ composer
-function Composer({ value, setValue, onSend, onStop, busy, webOn, onWeb, flowOn, onFlow, webAllowed, inputRef }) {
+function AttachChip({ a, cid, onRemove }) {
+  const thumb = a.kind === "image" ? (a.thumb || (a.id && cid ? attUrl(cid, a.id) : null)) : null;
+  const status = a.status === "uploading" ? "Uploading & extracting…" : a.status === "error" ? a.error
+    : a.kind === "image" ? (a.width ? `${a.width}×${a.height}` : "image") : `${a.pages || 1} ${a.kind === "xlsx" ? "sheet" : "page"}${(a.pages || 1) === 1 ? "" : "s"}`;
+  return html`<div class=${"att-chip " + a.status} title=${a.status === "error" ? a.error : (a.warnings || []).join(" ") || a.name}>
+    ${thumb ? html`<img class="thumb" src=${thumb} alt="" />` : html`<span class="ic"><${Icon} name=${a.status === "error" ? "alert" : attIcon(a.kind)} cls="sm" /></span>`}
+    <span class="meta"><span class="nm">${a.name}</span><span class="st">${a.status === "uploading" && html`<span class="spinner"></span>`}${status}${(a.warnings || []).length > 0 && a.status === "ready" ? " · note" : ""}</span></span>
+    <button class="x" aria-label=${"Remove " + a.name} disabled=${a.status === "uploading"} onClick=${() => onRemove(a)}><${Icon} name="x" cls="sm" /></button>
+  </div>`;
+}
+
+function PrivacyNotice({ onAccept, onCancel }) {
+  return html`<div class="overlay" onClick=${e => e.target === e.currentTarget && onCancel()}><div class="modal" role="dialog" aria-modal="true" aria-labelledby="att-notice-h">
+    <div class="modal-head"><div><h2 id="att-notice-h">Before you attach files</h2><p>How HECwise handles your attachments</p></div></div>
+    <div class="modal-body"><ul class="notice-list">
+      <li><b>Private to you.</b> Files stay in this conversation and your account. They are never added to the shared course knowledge base, and other users cannot see them.</li>
+      <li><b>Processed by external AI.</b> To answer, the extracted text and images are sent to the AI model provider (Anthropic) together with your question, like your messages are.</li>
+      <li><b>No confidential material you are not allowed to share.</b> Do not upload documents whose licence or confidentiality terms forbid external AI processing. Restricted course cases are blocked automatically.</li>
+      <li><b>Web search is filtered.</b> When Web access is on, queries containing details from your files are blocked before they reach the search provider.</li>
+      <li><b>You stay in control.</b> Files are kept until you delete them or the conversation. Deleting removes the file, its extracted text and stored passages; earlier answers may still contain information derived from it.</li>
+    </ul></div>
+    <div class="modal-foot"><button class="btn ghost" onClick=${onCancel}>Cancel</button><button class="btn primary" onClick=${onAccept}>I understand, continue</button></div>
+  </div></div>`;
+}
+
+function Composer({ value, setValue, onSend, onStop, busy, webOn, onWeb, flowOn, onFlow, webAllowed, inputRef, atts, cid, onFiles, onRemoveAtt }) {
+  const fileRef = useRef();
+  const uploading = atts.some(a => a.status === "uploading");
+  const ready = atts.some(a => a.status === "ready");
+  const canSend = (value.trim() || ready) && !uploading;
+  function onPaste(e) {
+    const files = [...(e.clipboardData && e.clipboardData.files || [])];
+    if (!files.length) return;
+    if (!e.clipboardData.getData("text/plain")) e.preventDefault();
+    onFiles(files, true);
+  }
   useLayoutEffect(() => {
     const el = inputRef.current; if (!el) return;
     el.style.height = "auto"; el.style.height = Math.min(el.scrollHeight, 260) + "px";
   }, [value]);
   const tooLong = value.length > 8000;
   return html`<div class="composer-wrap"><div class="composer">
-    <textarea ref=${inputRef} rows="1" placeholder="Ask about the course, a paper, a method, the Lilli case… (FR / EN)" value=${value}
-      onInput=${e => setValue(e.target.value)} aria-label="Message"
-      onKeyDown=${e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!busy && value.trim() && !tooLong) onSend(); } }}></textarea>
+    ${atts.length > 0 && html`<div class="att-row" aria-label="Attached files">${atts.map(a => html`<${AttachChip} key=${a.key} a=${a} cid=${cid} onRemove=${onRemoveAtt} />`)}</div>`}
+    <textarea ref=${inputRef} rows="1" placeholder=${atts.length ? "Ask about your file(s), or press Enter to analyse them…" : "Ask about the course, a paper, a method, the Lilli case… (FR / EN)"} value=${value}
+      onInput=${e => setValue(e.target.value)} aria-label="Message" onPaste=${onPaste}
+      onKeyDown=${e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!busy && canSend && !tooLong) onSend(); } }}></textarea>
     <div class="composer-bar">
+      <input type="file" ref=${fileRef} multiple accept=${ATT_ACCEPT} hidden onChange=${e => { onFiles([...e.target.files]); e.target.value = ""; }} />
+      <button class="toggle-pill attach" aria-label="Attach files" disabled=${busy}
+        data-tip="Attach PDF, Word, Excel, CSV, text or images (max 20 MB each). You can also drop files here or paste a screenshot."
+        onClick=${() => fileRef.current && fileRef.current.click()}><${Icon} name="clip" cls="sm" /><span class="lbl">Attach</span></button>
       <button class=${"toggle-pill web" + (webOn ? " on" : "")} onClick=${onWeb} disabled=${!webAllowed && !webOn} aria-pressed=${webOn}
         data-tip=${!webAllowed ? "Web access has been disabled by an administrator." : webOn ? "Web on: HECwise may add public web sources, always labelled as external. Course content is never sent to web search." : "Web off: answers use the course knowledge base only (and general knowledge, labelled as such)."}>
         <${Icon} name="globe" cls="sm" /><span class="lbl">Web</span><span class="state">${webOn ? "On" : "Off"}</span></button>
@@ -138,7 +202,7 @@ function Composer({ value, setValue, onSend, onStop, busy, webOn, onWeb, flowOn,
       <span class="grow"></span>
       ${value.length > 6000 && html`<span class="count" style=${tooLong ? "color:var(--bad)" : ""}>${value.length}/8000</span>`}
       ${busy ? html`<button class="send stop" aria-label="Stop generating" data-tip="Stop" onClick=${onStop}><${Icon} name="stop" cls="sm" /></button>`
-        : html`<button class="send" aria-label="Send" disabled=${!value.trim() || tooLong} onClick=${onSend}><${Icon} name="send" /></button>`}
+        : html`<button class="send" aria-label="Send" disabled=${!canSend || tooLong} data-tip=${uploading ? "Wait for the upload to finish" : null} onClick=${onSend}><${Icon} name="send" /></button>`}
     </div></div>
     <div class="composer-foot">HECwise can make mistakes. Check important information in the cited sources.</div>
   </div>`;
@@ -156,6 +220,13 @@ export function ChatView({ convId }) {
   const [localWeb, setLocalWeb] = useState(!!prefs.web_default);
   const [editingTitle, setEditingTitle] = useState(false);
   const [scrolled, setScrolled] = useState(false);
+  const [atts, setAtts] = useState([]);            // composer chips: not yet sent
+  const [convAtts, setConvAtts] = useState([]);    // every attachment of the conversation
+  const [dragging, setDragging] = useState(false);
+  const [notice, setNotice] = useState(null);      // files waiting for the privacy notice
+  const draftConv = useRef(null);                  // conversation created by an upload in a new chat
+  const dragDepth = useRef(0);
+  const attNonce = useStore(s => s.attNonce);
   const esRef = useRef(null);
   const viewRef = useRef();
   const inputRef = useRef();
@@ -168,9 +239,9 @@ export function ChatView({ convId }) {
 
   function closeStream() { if (esRef.current) { esRef.current.close(); esRef.current = null; } }
 
-  function attach(runId, userText, cid, after = 0, existing = null) {
+  function attach(runId, userText, cid, after = 0, existing = null, atts = null) {
     closeStream();
-    const state = existing || { id: runId, userText, events: [], status: "running", started: Date.now() };
+    const state = existing || { id: runId, userText, atts: atts || [], events: [], status: "running", started: Date.now() };
     setRun({ ...state });
     store.set(s => ({ runs: { ...s.runs, [cid]: runId } }));
     const es = new EventSource(`/api/runs/${runId}/events?after=${after}`);
@@ -182,6 +253,7 @@ export function ChatView({ convId }) {
         closeStream(); setRun(null); clearRun(cid);
         setMessages(ms => [...ms.filter(m => m.turn_index < e.message.turn_index), e.message]);
         refreshConversations(); scrollDown();
+        api(`/api/conversations/${cid}/attachments`).then(r => setConvAtts(r.attachments || [])).catch(() => {});
         if (e.message.turn_index === 0) api(`/api/conversations/${cid}`).then(c => setConv(cv => cv && cv.id === cid ? { ...cv, title: c.conversation.title } : cv)).catch(() => {});
         return;
       }
@@ -207,10 +279,11 @@ export function ChatView({ convId }) {
     setLoading(true); setNotFound(false);
     try {
       const r = await api(`/api/conversations/${id}`);
-      setConv(r.conversation); setMessages(r.messages);
+      setConv(r.conversation); setMessages(r.messages); syncAtts(r.attachments || []);
       const pend = pendingRuns[id]; delete pendingRuns[id];
-      if (r.active_run) attach(r.active_run.id, r.active_run.user_text, id);
-      else if (pend) attach(pend.runId, pend.userText, id);
+      const turnAtts = n => (r.attachments || []).filter(a => a.turn === n);
+      if (r.active_run) attach(r.active_run.id, r.active_run.user_text, id, 0, null, turnAtts(r.messages.length));
+      else if (pend) attach(pend.runId, pend.userText, id, 0, null, pend.atts);
       scrollDown(false);
     } catch (e) {
       if (e.status === 404) setNotFound(true); else toast(e.message, "bad");
@@ -220,11 +293,87 @@ export function ChatView({ convId }) {
   useEffect(() => {
     closeStream(); setRun(null); setEditingTitle(false);
     if (convId) load(convId);
-    else { setConv(null); setMessages([]); setNotFound(false); setLocalWeb(!!store.get().prefs.web_default); }
+    else { setConv(null); setMessages([]); setNotFound(false); setLocalWeb(!!store.get().prefs.web_default); setAtts([]); setConvAtts([]); draftConv.current = null; }
     return closeStream;
   }, [convId]);
 
-  useEffect(() => { if (!convId) { setText(""); inputRef.current && inputRef.current.focus(); } }, [newChatNonce]);
+  useEffect(() => { if (!convId) { setText(""); setAtts([]); draftConv.current = null; inputRef.current && inputRef.current.focus(); } }, [newChatNonce]);
+
+  // an attachment was deleted from the panel: refresh chips and the stored messages (sources are scrubbed)
+  useEffect(() => {
+    if (!attNonce || !convId) return;
+    api(`/api/conversations/${convId}`).then(r => { setMessages(r.messages); syncAtts(r.attachments || []); }).catch(() => {});
+  }, [attNonce]);
+
+  // ---------------------------------------------------------------- attachments
+  function syncAtts(list) {
+    setConvAtts(list);
+    setAtts(cur => {
+      const server = list.filter(a => a.turn == null && !a.deleted).map(a => ({ ...a, key: a.id, status: "ready" }));
+      const local = cur.filter(a => a.status !== "ready" || !server.some(x => x.id === a.id));
+      return [...server, ...local.filter(a => a.status !== "ready")];
+    });
+  }
+  const targetConv = () => convId || draftConv.current;
+
+  async function onFiles(files, pasted = false) {
+    if (!files.length) return;
+    if (run && run.status === "running") { toast("Wait for the current answer to finish before attaching files.", "bad"); return; }
+    if (!store.get().prefs.attach_notice_ack) { setNotice(files.map(f => ({ f, pasted }))); return; }
+    uploadAll(files.map(f => ({ f, pasted })));
+  }
+
+  async function uploadAll(list) {
+    const live = convAtts.filter(a => !a.deleted).length + atts.filter(a => a.status === "uploading" || a.status === "ready").filter(a => !convAtts.some(c => c.id === a.id)).length;
+    let room = ATT_MAX - live;
+    let cid = targetConv();
+    for (const { f, pasted } of list) {
+      let name = f.name || "file";
+      if (pasted && (/^image\.\w+$/i.test(name) || !f.name)) {
+        const d = new Date(), z = n => String(n).padStart(2, "0");
+        name = `screenshot-${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}${z(d.getSeconds())}.${extOf(f.name || "x.png") || "png"}`;
+      }
+      const ext = extOf(name), key = "u" + (++attSeq);
+      const chip = { key, name, size: f.size, kind: kindOf(ext), status: "uploading", thumb: kindOf(ext) === "image" ? URL.createObjectURL(f) : null };
+      const fail = msg => setAtts(a => [...a.filter(x => x.key !== key), { ...chip, status: "error", error: msg }]);
+      if (!ATT_EXT.includes(ext)) { fail(ext === "doc" || ext === "xls" ? `.${ext} is not supported: save it as .${ext}x and attach it again.` : ext === "heic" ? "HEIC photos are not supported: export as JPEG or PNG." : "Unsupported file type."); continue; }
+      if (f.size > ATT_MAX_MB * 1048576) { fail(`Larger than ${ATT_MAX_MB} MB.`); continue; }
+      if (room <= 0) { fail(`A conversation can hold at most ${ATT_MAX} attachments.`); continue; }
+      room--;
+      setAtts(a => [...a, chip]);
+      try {
+        if (!cid) {
+          const c = await api("/api/conversations", { method: "POST", body: { web_enabled: localWeb } });
+          cid = draftConv.current = c.id;
+        }
+        const fd = new FormData(); fd.append("file", f, name);
+        const meta = await api(`/api/conversations/${cid}/attachments`, { method: "POST", form: fd });
+        setAtts(a => a.map(x => x.key === key ? { ...meta, key, thumb: chip.thumb, status: "ready" } : x));
+        setConvAtts(c => [...c, meta]);
+      } catch (e) {
+        if (e.status === 428) store.set(s => ({ prefs: { ...s.prefs, attach_notice_ack: false } }));
+        fail(e.message);
+      }
+    }
+  }
+
+  async function removeAtt(a) {
+    if (a.status !== "ready" || !a.id) { setAtts(x => x.filter(y => y.key !== a.key)); return; }
+    try {
+      await api(`/api/conversations/${targetConv()}/attachments/${a.id}`, { method: "DELETE" });
+      setAtts(x => x.filter(y => y.key !== a.key));
+      setConvAtts(c => c.map(y => y.id === a.id ? { ...y, deleted: true } : y));
+      if (a.thumb) URL.revokeObjectURL(a.thumb);
+    } catch (e) { toast(e.message, "bad"); }
+  }
+
+  function dragEvt(e, kind) {
+    if (!e.dataTransfer || ![...e.dataTransfer.types].includes("Files")) return;
+    e.preventDefault();
+    if (kind === "enter") { dragDepth.current++; setDragging(true); }
+    else if (kind === "leave") { if (--dragDepth.current <= 0) { dragDepth.current = 0; setDragging(false); } }
+    else if (kind === "drop") { dragDepth.current = 0; setDragging(false); if (!busy) onFiles([...e.dataTransfer.files]); }
+  }
 
   // drafts launched from the Prompt Library / Skills pages
   useEffect(() => {
@@ -234,22 +383,30 @@ export function ChatView({ convId }) {
     else { setText(composeDraft.text); setTimeout(() => inputRef.current && inputRef.current.focus(), 50); }
   }, [composeDraft]);
 
-  async function sendText(t) {
-    const msg = (t ?? text).trim();
+  async function sendText(t, retryAtts = null) {
+    const sendAtts = retryAtts || atts.filter(a => a.status === "ready");
+    if (!retryAtts && atts.some(a => a.status === "uploading")) return;
+    const msg = (t ?? text).trim() || (sendAtts.length ? DEFAULT_ATT_PROMPT : "");
     if (!msg || run && run.status === "running") return;
+    const ids = sendAtts.map(a => a.id);
+    const summary = sendAtts.map(a => ({ id: a.id, name: a.name, kind: a.kind, ext: a.ext, size: a.size, pages: a.pages }));
     setText("");
+    if (!retryAtts) setAtts(a => a.filter(x => x.status !== "ready" && x.status !== "error"));
     try {
+      const body = { text: msg, attachment_ids: ids };
       if (!convId) {
-        const c = await api("/api/conversations", { method: "POST", body: { web_enabled: localWeb } });
-        const r = await api(`/api/conversations/${c.id}/messages`, { method: "POST", body: { text: msg } });
-        pendingRuns[c.id] = { runId: r.run_id, userText: msg };
+        const cid = draftConv.current || (await api("/api/conversations", { method: "POST", body: { web_enabled: localWeb } })).id;
+        const r = await api(`/api/conversations/${cid}/messages`, { method: "POST", body });
+        pendingRuns[cid] = { runId: r.run_id, userText: msg, atts: summary };
+        draftConv.current = null;
         refreshConversations();
-        go(`#/c/${c.id}`);
+        go(`#/c/${cid}`);
       } else {
-        const r = await api(`/api/conversations/${convId}/messages`, { method: "POST", body: { text: msg } });
-        attach(r.run_id, msg, convId); scrollDown();
+        const r = await api(`/api/conversations/${convId}/messages`, { method: "POST", body });
+        attach(r.run_id, msg, convId, 0, null, summary); scrollDown();
+        setConvAtts(c => c.map(a => ids.includes(a.id) ? { ...a, turn: messages.length } : a));
       }
-    } catch (e) { toast(e.message, "bad"); setText(msg); }
+    } catch (e) { toast(e.message, "bad"); setText(t ?? text); if (!retryAtts) setAtts(a => [...sendAtts, ...a]); }
   }
 
   async function stop() {
@@ -257,7 +414,11 @@ export function ChatView({ convId }) {
     try { await api(`/api/runs/${run.id}/cancel`, { method: "POST" }); } catch (e) { toast(e.message, "bad"); }
   }
 
-  function retry() { const t = run && run.userText; setRun(null); if (t) sendText(t); }
+  function retry() {
+    const t = run && run.userText, a = run && run.atts || [];
+    setRun(null);
+    if (t) sendText(t, a.length ? a.filter(x => convAtts.some(c => c.id === x.id && !c.deleted)) : null);
+  }
 
   async function regenerate(turnIndex, isLast) {
     if (!isLast && !confirm("Regenerating this answer removes the messages that follow it. Continue?")) return;
@@ -302,14 +463,19 @@ export function ChatView({ convId }) {
   const busy = !!(run && run.status === "running");
   const composer = html`<${Composer} value=${text} setValue=${setText} onSend=${() => sendText()} onStop=${stop} busy=${busy}
     webOn=${webOn} onWeb=${toggleWeb} flowOn=${flowOn} onFlow=${() => savePrefs({ show_workflow: !flowOn })}
-    webAllowed=${flags.web_allowed !== false} inputRef=${inputRef} />`;
+    webAllowed=${flags.web_allowed !== false} inputRef=${inputRef} atts=${atts} cid=${targetConv()} onFiles=${onFiles} onRemoveAtt=${removeAtt} />`;
+  const shownAtts = convAtts.filter(a => !(a.deleted && a.turn == null));
 
   if (notFound) return html`<div class="view"><div class="page narrow"><div class="empty"><${Icon} name="chat" />
     <b>Conversation not found</b>It may have been deleted, or it belongs to another account.<br /><br />
     <a class="btn" href="#/">Start a new chat</a></div></div></div>`;
 
   const empty = !convId && !run;
-  return html`<div class="view" ref=${viewRef} onScroll=${e => setScrolled(e.target.scrollTop > 8)}>
+  return html`<div class=${"view" + (dragging ? " dropping" : "")} ref=${viewRef} onScroll=${e => setScrolled(e.target.scrollTop > 8)}
+    onDragEnter=${e => dragEvt(e, "enter")} onDragOver=${e => dragEvt(e, "over")} onDragLeave=${e => dragEvt(e, "leave")} onDrop=${e => dragEvt(e, "drop")}>
+    ${dragging && html`<div class="drop-overlay" aria-hidden="true"><div><${Icon} name="clip" /><b>Drop files to attach</b><span>PDF, Word, Excel, CSV, text or images · private to this conversation</span></div></div>`}
+    ${notice && html`<${PrivacyNotice} onCancel=${() => setNotice(null)}
+      onAccept=${async () => { const files = notice; setNotice(null); await savePrefs({ attach_notice_ack: true }); uploadAll(files); }} />`}
     <div class="chat">
       ${!empty && html`<div class=${"chat-head" + (scrolled ? " scrolled" : "")}>
         ${conv && (editingTitle
@@ -317,6 +483,8 @@ export function ChatView({ convId }) {
               onKeyDown=${e => { if (e.key === "Enter") saveTitle(e.target.value); if (e.key === "Escape") setEditingTitle(false); }} />`
           : html`<div class="title" title="Rename" onClick=${() => setEditingTitle(true)}>${conv.title}</div>`)}
         <span class="spacer"></span>
+        ${shownAtts.length > 0 && html`<button class="badge att btnlike" data-tip="Files attached to this conversation (private)"
+          onClick=${() => store.set({ panel: { kind: "atts", cid: convId, nonce: Date.now() } })}><${Icon} name="clip" cls="sm" />${shownAtts.filter(a => !a.deleted).length} attachment${shownAtts.filter(a => !a.deleted).length === 1 ? "" : "s"}</button>`}
         ${webOn && html`<span class="badge web"><${Icon} name="globe" cls="sm" />Web access on</span>`}
       </div>`}
       ${empty ? html`<div class="welcome">
@@ -330,10 +498,10 @@ export function ChatView({ convId }) {
       : html`<div class="thread">
           ${loading && !messages.length && html`<div class="skeleton" style="height:80px;margin:20px 0"></div><div class="skeleton" style="height:160px"></div>`}
           ${messages.map((m, i) => html`<div class="turn" key=${m.id}>
-            <${UserMessage} msg=${m} busy=${busy} onEdit=${t => editMessage(m.turn_index, t)} />
+            <${UserMessage} msg=${m} busy=${busy} cid=${convId} onEdit=${t => editMessage(m.turn_index, t)} />
             <${AssistantMessage} msg=${m} flowOn=${flowOn} busy=${busy} isLast=${i === messages.length - 1}
               onRegenerate=${regenerate} onFeedback=${feedback} /></div>`)}
-          ${run && html`<${LiveTurn} run=${run} flowOn=${flowOn} onStop=${stop} onRetry=${retry} />`}
+          ${run && html`<${LiveTurn} run=${run} flowOn=${flowOn} onStop=${stop} onRetry=${retry} cid=${convId} />`}
         </div>`}
       ${composer}
     </div></div>`;

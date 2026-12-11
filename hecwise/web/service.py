@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from hecwise.agents.orchestrator import STATUS_TEXT
+from hecwise.attachments import MAX_PER_CONVERSATION, AttachmentError, AttachmentMeta
 from hecwise.engine import HECwise
 from hecwise.ops import trace
 from hecwise.security.policy import Manifest, evaluate
@@ -157,6 +158,90 @@ class Service:
         self.engine.set_web(conv, enabled)   # records the human intervention + RAGOps event
         self.engine.persist(conv)
 
+    # ---------------------------------------------------------- attachments
+    def _in_scope(self, user: dict, fn, *args):
+        """Run fn with a RAGOps scope labelled with the user and traffic source."""
+        scope = trace.TurnScope(user_id=user["id"], source=self.traffic_source)
+
+        def run():
+            trace.activate(scope)
+            return fn(*args)
+        return contextvars.Context().run(run)
+
+    def conversation_busy(self, conv_id: str, user: dict) -> bool:
+        return any(r.conv_id == conv_id and r.user_id == user["id"] and r.status == "running"
+                   for r in list(self.runs.values()))
+
+    @staticmethod
+    def attachment_public(m: dict) -> dict:
+        keys = ("id", "name", "kind", "ext", "size", "pages", "chars", "width", "height", "warnings",
+                "processing_ms", "created", "turn", "deleted")
+        out = {k: m.get(k) for k in keys}
+        out["preview"] = bool(m.get("images")) or m.get("kind") == "pdf"
+        return out
+
+    def list_attachments(self, conv_id: str, user: dict) -> list[dict]:
+        conv = self.load_conversation(conv_id, user)
+        return [self.attachment_public(a) for a in conv.attachments] if conv else []
+
+    def add_attachment(self, user: dict, conv_id: str, filename: str, data: bytes) -> dict:
+        if not self.appdb.get_preferences(user["id"]).get("attach_notice_ack"):
+            raise PermissionError("Please read and accept the attachment privacy notice first.")
+        conv = self.load_conversation(conv_id, user)
+        if conv is None:
+            raise KeyError(conv_id)
+        if self.conversation_busy(conv_id, user):
+            raise QuotaError("Wait for the current answer to finish before attaching files.")
+        if sum(1 for a in conv.attachments if not a.get("deleted")) >= MAX_PER_CONVERSATION:
+            raise AttachmentError(f"A conversation can hold at most {MAX_PER_CONVERSATION} attachments. "
+                                  "Remove one or start a new conversation.")
+        ext = filename.rsplit(".", 1)[-1].lower()[:8] if "." in (filename or "") else ""
+        try:
+            meta = self._in_scope(user, self.engine.attachments.save, user["id"], filename, data)
+        except AttachmentError as exc:
+            self._in_scope(user, self.rt.metrics.event, "attachment_rejected", {"ext": ext, "reason": str(exc)[:160]})
+            raise
+        conv.attachments.append(meta.to_dict())
+        self.engine.persist(conv)
+        self._in_scope(user, self.rt.metrics.event, "attachment_uploaded",
+                       {"kind": meta.kind, "pages": meta.pages, "chars": meta.chars, "images": len(meta.images),
+                        "size_kb": meta.size // 1024, "processing_ms": meta.processing_ms,
+                        "warnings": len(meta.warnings)})
+        return self.attachment_public(meta.to_dict())
+
+    def get_attachment(self, user: dict, conv_id: str, att_id: str) -> AttachmentMeta | None:
+        conv = self.load_conversation(conv_id, user)
+        if conv is None:
+            return None
+        m = next((a for a in conv.attachments if a.get("id") == att_id), None)
+        return AttachmentMeta.from_dict(m) if m and not m.get("deleted") else None
+
+    def delete_attachment(self, user: dict, conv_id: str, att_id: str) -> dict:
+        conv = self.load_conversation(conv_id, user)
+        if conv is None:
+            raise KeyError(conv_id)
+        m = next((a for a in conv.attachments if a.get("id") == att_id), None)
+        if m is None:
+            raise KeyError(att_id)
+        if self.conversation_busy(conv_id, user):
+            raise QuotaError("Wait for the current answer to finish before removing attachments.")
+        self.engine.attachments.delete(user["id"], att_id)       # original file + extracted text + images
+        m["deleted"], m["images"] = True, []
+        scrubbed = conv.ledger.scrub_attachment(att_id)           # retrieved passages in the conversation state
+        self.engine.persist(conv)
+        self.appdb.scrub_attachment(conv_id, user["id"], att_id)  # passages shown in the source panel
+        self._in_scope(user, self.rt.metrics.event, "attachment_deleted",
+                       {"kind": m.get("kind"), "evidence_scrubbed": scrubbed, "was_sent": m.get("turn") is not None})
+        return self.attachment_public(m)
+
+    def delete_conversation_files(self, conv_id: str, user: dict) -> None:
+        conv = self.load_conversation(conv_id, user)
+        for a in (conv.attachments if conv else []):
+            self.engine.attachments.delete(user["id"], a["id"])
+
+    def delete_user_files(self, uid: str) -> None:
+        self.engine.attachments.delete_owner(uid)
+
     # ----------------------------------------------------------------- runs
     def check_quota(self, user: dict) -> None:
         with self.runs_lock:
@@ -175,7 +260,7 @@ class Service:
             raise QuotaError("Daily usage budget reached. It resets at midnight.")
 
     def start_run(self, user: dict, conv_id: str, text: str, *, truncate_at: int | None = None,
-                  mode: str = "new", force_verify: bool = False) -> Run:
+                  mode: str = "new", force_verify: bool = False, attachment_ids: list[str] | None = None) -> Run:
         text = (text or "").strip()
         if not text:
             raise ValueError("Message is empty.")
@@ -186,14 +271,28 @@ class Service:
             raise KeyError(conv_id)
         if truncate_at is not None and not 0 <= truncate_at <= len(conv.turns):
             raise ValueError("Invalid message position.")
+        live = {a["id"] for a in conv.attachments if not a.get("deleted")}
+        attachment_ids = list(dict.fromkeys(attachment_ids or []))
+        if len(attachment_ids) > MAX_PER_CONVERSATION or any(a not in live for a in attachment_ids):
+            raise ValueError("One of the attachments is not available in this conversation.")
         self.check_quota(user)
+        # mark the files as sent now (not in the worker), so a client reloading the conversation
+        # immediately does not see them as still pending in the composer
+        turn_at = len(conv.turns) if truncate_at is None else truncate_at
+        marked = False
+        for a in conv.attachments:
+            if a["id"] in attachment_ids and a.get("turn") is None:
+                a["turn"], marked = turn_at, True
+        if marked:
+            self.engine.persist(conv)
         run = Run(id=secrets.token_urlsafe(12), user_id=user["id"], conv_id=conv_id, user_text=text)
         with self.runs_lock:
             self._gc_runs()
             self.runs[run.id] = run
         prefs = self.appdb.get_preferences(user["id"])
         # a fresh context per run: no scope can leak between users on a reused worker thread
-        self.pool.submit(contextvars.Context().run, self._execute, run, user, truncate_at, mode, force_verify, prefs)
+        self.pool.submit(contextvars.Context().run, self._execute, run, user, truncate_at, mode, force_verify, prefs,
+                         attachment_ids)
         return run
 
     def get_run(self, run_id: str, user: dict) -> Run | None:
@@ -214,7 +313,7 @@ class Service:
             del self.runs[rid]
 
     def _execute(self, run: Run, user: dict, truncate_at: int | None, mode: str, force_verify: bool,
-                 prefs: dict) -> None:
+                 prefs: dict, attachment_ids: list[str] | None = None) -> None:
         scope = trace.TurnScope(emit=run.push, cancel=run.cancel, user_id=user["id"], source=self.traffic_source)
         trace.activate(scope)
         try:
@@ -223,6 +322,8 @@ class Service:
                 run.finish("error", error="Conversation not found.")
                 return
             if truncate_at is not None:   # regenerate / edit: drop the later turns first
+                if not attachment_ids and truncate_at < len(conv.turns):   # keep the files of the re-run message
+                    attachment_ids = list(conv.turns[truncate_at].attachments or [])
                 conv.turns = conv.turns[:truncate_at]
                 conv.pending_clarification = False
                 self.appdb.delete_messages_from(conv.id, user["id"], truncate_at)
@@ -232,8 +333,14 @@ class Service:
             if conv.web_enabled and not self.overrides()["web_allowed"]:
                 conv.web_enabled = False   # global switch wins, enforced server-side
             language = prefs.get("language") if prefs.get("language") in {"fr", "en"} else None
+            live = {a["id"]: a for a in conv.attachments if not a.get("deleted")}
+            attachment_ids = [a for a in (attachment_ids or []) if a in live]
+            for a in attachment_ids:
+                if live[a].get("turn") is None:
+                    live[a]["turn"] = len(conv.turns)
             result = self.engine.chat(conv, run.user_text, force_verify=force_verify,
-                                      preferences={"language": language} if language else None)
+                                      preferences={"language": language} if language else None,
+                                      attachments=attachment_ids)
             if result.quality_status == "error":
                 run.finish("error", error=result.answer, kind=result.error)
                 return
@@ -246,7 +353,9 @@ class Service:
                 quality_status=result.quality_status, status_text=result.status_text, sources=sources,
                 verification=result.verification, trace=events, agents=result.agents, skills=result.skills,
                 tools=result.tools, warnings=result.warnings, web_enabled=conv.web_enabled,
-                cost_usd=result.cost_usd, latency_s=result.latency_s)
+                cost_usd=result.cost_usd, latency_s=result.latency_s,
+                attachments=[{k: live[a].get(k) for k in ("id", "name", "kind", "ext", "size", "pages")}
+                             for a in attachment_ids])
             meta = self.appdb.get_conversation(conv.id, user["id"])
             if meta and meta["title_auto"] and turn_index == 0:
                 self.appdb.rename_conversation(conv.id, user["id"], _auto_title(run.user_text), auto=True)
@@ -262,7 +371,8 @@ class Service:
     def _source_dict(e) -> dict:
         return {"id": e.id, "kind": e.kind, "doc_id": e.doc_id, "page": e.page, "title": e.title,
                 "citation": e.citation, "collection": e.collection, "derived": e.derived, "url": e.url,
-                "origin": e.origin, "passage": (e.text or "")[:3000]}
+                "origin": e.origin, "passage": "" if e.unavailable else (e.text or "")[:3000],
+                "media": e.media, "unavailable": e.unavailable}
 
     @staticmethod
     def message_payload(m: dict | None) -> dict | None:
@@ -271,7 +381,7 @@ class Service:
         return {k: m.get(k) for k in ("id", "turn_index", "user_text", "answer", "scope", "quality_status",
                                        "status_text", "sources", "verification", "trace", "agents", "skills",
                                        "tools", "warnings", "web_enabled", "cost_usd", "latency_s", "feedback",
-                                       "feedback_note", "created")} | {
+                                       "feedback_note", "created", "attachments")} | {
             "status_text": m.get("status_text") or STATUS_TEXT.get(m.get("quality_status"), ""),
             "web_enabled": bool(m.get("web_enabled"))}
 

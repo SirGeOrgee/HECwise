@@ -115,6 +115,9 @@ class AppDB:
         self.conn.execute("PRAGMA foreign_keys = ON")
         self.conn.execute("PRAGMA journal_mode = WAL")
         self.conn.executescript(SCHEMA)
+        cols = {r[1] for r in self.conn.execute("PRAGMA table_info(messages)")}
+        if "attachments" not in cols:   # migration: attachments shown on the user's message
+            self.conn.execute("ALTER TABLE messages ADD COLUMN attachments TEXT")
         self.conn.execute("INSERT OR IGNORE INTO meta VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),))
         self.conn.commit()
         self.lock = threading.RLock()
@@ -235,7 +238,7 @@ class AppDB:
 
     # ------------------------------------------------------------- preferences
     DEFAULT_PREFS = {"theme": "system", "language": "auto", "show_workflow": False, "onboarded": False,
-                     "web_default": False}
+                     "web_default": False, "attach_notice_ack": False}
 
     def get_preferences(self, uid: str) -> dict:
         row = self._one("SELECT data FROM preferences WHERE user_id = ?", (uid,))
@@ -300,20 +303,21 @@ class AppDB:
         return cur.rowcount > 0
 
     # ----------------------------------------------------------------- messages
-    JSON_FIELDS = ("sources", "verification", "trace", "agents", "skills", "tools", "warnings")
+    JSON_FIELDS = ("sources", "verification", "trace", "agents", "skills", "tools", "warnings", "attachments")
 
     def add_message(self, *, conv_id: str, uid: str, turn_index: int, turn_id: str, user_text: str, answer: str,
                     scope: str, quality_status: str, status_text: str, sources: list, verification: dict,
                     trace: list, agents: list, skills: list, tools: dict, warnings: list, web_enabled: bool,
-                    cost_usd: float, latency_s: float) -> int:
+                    cost_usd: float, latency_s: float, attachments: list | None = None) -> int:
         cur = self._exec(
             """INSERT INTO messages (conversation_id, user_id, turn_index, turn_id, user_text, answer, scope,
                quality_status, status_text, sources, verification, trace, agents, skills, tools, warnings,
-               web_enabled, cost_usd, latency_s, created) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+               web_enabled, cost_usd, latency_s, created, attachments)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (conv_id, uid, turn_index, turn_id, user_text, answer, scope, quality_status, status_text,
              json.dumps(sources), json.dumps(verification), json.dumps(trace), json.dumps(agents),
              json.dumps(skills), json.dumps(tools), json.dumps(warnings), int(web_enabled), cost_usd, latency_s,
-             _now()))
+             _now(), json.dumps(attachments or [])))
         self._exec("UPDATE conversations SET updated = ? WHERE id = ?", (_now(), conv_id))
         return cur.lastrowid
 
@@ -338,6 +342,22 @@ class AppDB:
     def delete_messages_from(self, conv_id: str, uid: str, turn_index: int) -> None:
         self._exec("DELETE FROM messages WHERE conversation_id = ? AND user_id = ? AND turn_index >= ?",
                    (conv_id, uid, turn_index))
+
+    def scrub_attachment(self, conv_id: str, uid: str, att_id: str) -> None:
+        """After an attachment is deleted: drop its passages from stored sources, mark it unavailable."""
+        for m in self.list_messages(conv_id, uid):
+            changed = False
+            for src in m.get("sources") or []:
+                if src.get("kind") == "attachment" and src.get("doc_id") == att_id:
+                    src["passage"], src["unavailable"] = "", True
+                    changed = True
+            for a in m.get("attachments") or []:
+                if a.get("id") == att_id:
+                    a["deleted"] = True
+                    changed = True
+            if changed:
+                self._exec("UPDATE messages SET sources = ?, attachments = ? WHERE id = ? AND user_id = ?",
+                           (json.dumps(m.get("sources") or []), json.dumps(m.get("attachments") or []), m["id"], uid))
 
     def set_feedback(self, msg_id: int, uid: str, rating: str | None, note: str = "") -> bool:
         cur = self._exec("UPDATE messages SET feedback = ?, feedback_note = ? WHERE id = ? AND user_id = ?",

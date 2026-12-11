@@ -9,6 +9,9 @@ rich>=13.0
 prompt_toolkit>=3.0
 pytest>=8.0
 wordninja>=2.0
+# attachments (Word / Excel extraction)
+python-docx>=1.1
+openpyxl>=3.1
 # web application
 fastapi>=0.115
 uvicorn[standard]>=0.30

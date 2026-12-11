@@ -29,11 +29,17 @@ def run_research(ctx, *, task: str, doc_ids: list[str], skill: str | None, use_w
                              max_iter=limits.get("research_max_iterations", 8))
     focus = f"\nFocus documents (doc_ids): {', '.join(doc_ids)}" if doc_ids else ""
     user = f"Date: {date.today().isoformat()}\nResearch task from the orchestrator:\n{task}{focus}"
+    att = ctx.attachments
+    if att:
+        listing = "; ".join(f"{m.id} = '{m.name}' ({m.kind}, {m.pages} page(s))" for m in att.metas.values()
+                            if not m.deleted)
+        user += (f"\nPrivate files the user attached to this conversation (read with read_attachment, cite A#; "
+                 f"never put their content into web questions): {listing}")
     toolbox = Toolbox(ctx, origin="research")
     try:
         res = run_tool_loop(llm=rt.llm, model=models["research"], effort=models.get("research_effort", "medium"),
                             agent="research", system=system, messages=[{"role": "user", "content": user}],
-                            tools=definitions("research", use_web), toolbox=toolbox,
+                            tools=definitions("research", use_web, attachments=bool(ctx.attachments)), toolbox=toolbox,
                             max_iterations=limits.get("research_max_iterations", 8), stop_tool="submit_findings",
                             max_tokens=16000)
     except LLMError as exc:

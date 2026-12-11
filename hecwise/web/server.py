@@ -21,8 +21,12 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Respon
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
 import hecwise
+from hecwise.attachments import MAX_BYTES as MAX_ATTACHMENT_BYTES
+from hecwise.attachments import MEDIA_TYPES as ATT_MEDIA
+from hecwise.attachments import AttachmentError
 from hecwise.config import ROOT, load_settings
 from hecwise.runtime import build_runtime
 from hecwise.security.policy import evaluate
@@ -61,6 +65,7 @@ class PrefsBody(BaseModel):
     show_workflow: bool | None = None
     onboarded: bool | None = None
     web_default: bool | None = None
+    attach_notice_ack: bool | None = None
 
 
 class NewConvBody(BaseModel):
@@ -78,6 +83,7 @@ class ToggleBody(BaseModel):
 class MessageBody(BaseModel):
     text: str = Field(min_length=1, max_length=8000)
     force_verify: bool = False
+    attachment_ids: list[str] = Field(default_factory=list, max_length=10)
 
 
 class RegenerateBody(BaseModel):
@@ -146,7 +152,8 @@ def create_app(data_dir: Path | None = None, runtime=None, appdb: AppDB | None =
                 return JSONResponse({"detail": "Request rejected (CSRF protection)."}, status_code=403)
         response = await call_next(request)
         h = response.headers
-        if request.url.path.startswith("/api/documents/") and request.url.path.endswith("/file"):
+        if request.url.path.endswith("/file") and (request.url.path.startswith("/api/documents/")
+                                                    or "/attachments/" in request.url.path):
             # The browser's built-in PDF viewer must be allowed to run inside the same-origin iframe;
             # the strict page CSP (object-src 'none') would block it. Framing stays same-origin only.
             h.setdefault("Content-Security-Policy", "frame-ancestors 'self'")
@@ -158,6 +165,10 @@ def create_app(data_dir: Path | None = None, runtime=None, appdb: AppDB | None =
         h.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
         if request.url.path.startswith("/api/"):
             h.setdefault("Cache-Control", "no-store")
+        elif request.url.path.startswith(("/static/js/", "/static/css/", "/static/img/")):
+            # app code must never be mixed across versions (a stale module breaks newer ones):
+            # always revalidate; unchanged files cost a 304
+            h.setdefault("Cache-Control", "no-cache")
         return response
 
     # ------------------------------------------------------ dependencies
@@ -262,7 +273,7 @@ def create_app(data_dir: Path | None = None, runtime=None, appdb: AppDB | None =
         msgs = [svc.message_payload(m) for m in db.list_messages(conv_id, user["id"])]
         active = next((r for r in svc.runs.values() if r.conv_id == conv_id and r.user_id == user["id"]
                        and r.status == "running"), None)
-        return {"conversation": meta, "messages": msgs,
+        return {"conversation": meta, "messages": msgs, "attachments": svc.list_attachments(conv_id, user),
                 "active_run": {"id": active.id, "user_text": active.user_text} if active else None}
 
     @app.patch("/api/conversations/{conv_id}")
@@ -277,6 +288,7 @@ def create_app(data_dir: Path | None = None, runtime=None, appdb: AppDB | None =
         for r in svc.runs.values():
             if r.conv_id == conv_id and r.user_id == user["id"] and r.status == "running":
                 r.cancel.set()
+        svc.delete_conversation_files(conv_id, user)
         db.delete_conversation(conv_id, user["id"])
         return {"ok": True}
 
@@ -303,7 +315,7 @@ def create_app(data_dir: Path | None = None, runtime=None, appdb: AppDB | None =
     @app.post("/api/conversations/{conv_id}/messages")
     def send_message(conv_id: str, body: MessageBody, user: dict = Depends(current_user)):
         conv_or_404(conv_id, user)
-        return _start(user, conv_id, body.text, force_verify=body.force_verify)
+        return _start(user, conv_id, body.text, force_verify=body.force_verify, attachment_ids=body.attachment_ids)
 
     @app.post("/api/conversations/{conv_id}/regenerate")
     def regenerate(conv_id: str, body: RegenerateBody, user: dict = Depends(current_user)):
@@ -320,6 +332,64 @@ def create_app(data_dir: Path | None = None, runtime=None, appdb: AppDB | None =
         if not any(m["turn_index"] == body.turn_index for m in db.list_messages(conv_id, user["id"])):
             raise HTTPException(404, "Message not found.")
         return _start(user, conv_id, body.text, truncate_at=body.turn_index, mode="edit")
+
+    # ------------------------------------------------------------ attachments (private to the conversation)
+    @app.post("/api/conversations/{conv_id}/attachments")
+    async def upload_attachment(conv_id: str, file: UploadFile = File(...), user: dict = Depends(current_user)):
+        conv_or_404(conv_id, user)
+        data = await file.read(MAX_ATTACHMENT_BYTES + 1)
+        try:
+            return await run_in_threadpool(svc.add_attachment, user, conv_id, file.filename or "file", data)
+        except AttachmentError as exc:
+            raise HTTPException(400, str(exc))
+        except PermissionError as exc:
+            raise HTTPException(428, str(exc))
+        except QuotaError as exc:
+            raise HTTPException(409, str(exc))
+        except KeyError:
+            raise HTTPException(404, "Conversation not found.")
+
+    @app.get("/api/conversations/{conv_id}/attachments")
+    def list_attachments(conv_id: str, user: dict = Depends(current_user)):
+        conv_or_404(conv_id, user)
+        return {"attachments": svc.list_attachments(conv_id, user)}
+
+    @app.delete("/api/conversations/{conv_id}/attachments/{att_id}")
+    def remove_attachment(conv_id: str, att_id: str, user: dict = Depends(current_user)):
+        conv_or_404(conv_id, user)
+        try:
+            return svc.delete_attachment(user, conv_id, att_id)
+        except KeyError:
+            raise HTTPException(404, "Attachment not found.")
+        except QuotaError as exc:
+            raise HTTPException(409, str(exc))
+
+    def _attachment_or_404(conv_id: str, att_id: str, user: dict):
+        conv_or_404(conv_id, user)
+        meta = svc.get_attachment(user, conv_id, att_id)
+        if meta is None:
+            raise HTTPException(404, "Attachment not available (it may have been deleted).")
+        return meta
+
+    @app.get("/api/conversations/{conv_id}/attachments/{att_id}/file")
+    def attachment_file(conv_id: str, att_id: str, user: dict = Depends(current_user)):
+        meta = _attachment_or_404(conv_id, att_id, user)
+        path = engine.attachments.original(user["id"], att_id, meta.ext)
+        if not path:
+            raise HTTPException(404, "File not available.")
+        inline = meta.kind in {"pdf", "image"} and meta.ext != "svg"
+        safe = re.sub(r"[^A-Za-z0-9._-]+", "_", meta.name)[:100] or f"attachment.{meta.ext}"
+        return FileResponse(path, media_type=ATT_MEDIA.get(meta.ext, "application/octet-stream"),
+                            headers={"Content-Disposition": f'{"inline" if inline else "attachment"}; filename="{safe}"',
+                                     "Cache-Control": "private, max-age=300"})
+
+    @app.get("/api/conversations/{conv_id}/attachments/{att_id}/pages/{n}")
+    def attachment_page(conv_id: str, att_id: str, n: int, user: dict = Depends(current_user)):
+        meta = _attachment_or_404(conv_id, att_id, user)
+        pages = engine.attachments.pages(user["id"], att_id)
+        if not 1 <= n <= len(pages):
+            raise HTTPException(404, "Page not found.")
+        return {"attachment_id": att_id, "name": meta.name, "page": n, "pages": len(pages), "text": pages[n - 1]}
 
     @app.post("/api/messages/{msg_id}/feedback")
     def feedback(msg_id: int, body: FeedbackBody, user: dict = Depends(current_user)):
@@ -515,6 +585,7 @@ def create_app(data_dir: Path | None = None, runtime=None, appdb: AppDB | None =
             raise HTTPException(400, "You cannot delete your own account.")
         if target["role"] == "admin" and db.count_admins() <= 1:
             raise HTTPException(400, "At least one active administrator must remain.")
+        svc.delete_user_files(uid)   # private attachments on disk
         db.delete_user(uid)   # cascades to sessions, preferences, conversations and messages
         db.audit(admin["id"], "user_deleted", target["username"])
         return {"ok": True}
