@@ -12,6 +12,8 @@ import time
 
 import anthropic
 
+from hecwise.ops import trace
+
 log = logging.getLogger(__name__)
 
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
@@ -74,9 +76,18 @@ class LLM:
         if betas:
             kwargs["betas"] = betas
 
+        scope = trace.current()
+        if scope is not None:
+            scope.check_cancel()
+            scope.emit("llm_start", agent=agent, model=model)
         t0 = time.time()
         try:
             with self.client.beta.messages.stream(**kwargs) as stream:
+                if scope is not None:
+                    # consume the stream event by event so a Stop request takes effect mid-generation
+                    for _ in stream:
+                        if scope.cancel.is_set():
+                            raise trace.TurnCancelled()
                 resp = stream.get_final_message()
         except anthropic.BadRequestError as exc:
             msg = str(getattr(exc, "message", exc))
@@ -109,21 +120,30 @@ class LLM:
             self._fail(agent, "connection", str(exc)[:200])
             raise LLMError("Network error reaching the Anthropic API. Check your connection.", "connection") from exc
 
-        self._account(agent, model, resp, time.time() - t0)
+        latency = time.time() - t0
+        cost = self._account(agent, model, resp, latency)
+        if scope is not None:
+            u = resp.usage
+            scope.emit("llm_end", agent=agent, model=model, served_by=getattr(resp, "model", model) or model,
+                       latency_s=round(latency, 2), stop_reason=resp.stop_reason or "",
+                       input_tokens=(getattr(u, "input_tokens", 0) or 0) + (getattr(u, "cache_read_input_tokens", 0) or 0)
+                       + (getattr(u, "cache_creation_input_tokens", 0) or 0),
+                       cached_tokens=getattr(u, "cache_read_input_tokens", 0) or 0,
+                       output_tokens=getattr(u, "output_tokens", 0) or 0, cost_usd=round(cost or 0.0, 5))
         return resp
 
     def _fail(self, agent: str, kind: str, detail: str) -> None:
         if self.metrics:
             self.metrics.record_error(f"llm:{agent}", f"{kind}: {detail}")
 
-    def _account(self, agent: str, model: str, resp, latency: float) -> None:
+    def _account(self, agent: str, model: str, resp, latency: float) -> float:
         if not self.metrics:
-            return
+            return 0.0
         u = resp.usage
         stu = getattr(u, "server_tool_use", None)
         searches = getattr(stu, "web_search_requests", 0) or 0 if stu else 0
         served = getattr(resp, "model", model) or model
-        self.metrics.record_llm_call(
+        cost = self.metrics.record_llm_call(
             model=served, agent=agent,
             input_tokens=getattr(u, "input_tokens", 0) or 0,
             output_tokens=getattr(u, "output_tokens", 0) or 0,
@@ -134,6 +154,7 @@ class LLM:
             self.metrics.event("model_fallback", {"agent": agent, "requested": model, "served_by": served})
         if resp.stop_reason == "refusal":
             self.metrics.event("model_refusal", {"agent": agent, "model": served})
+        return cost
 
 
 def text_of(resp) -> str:

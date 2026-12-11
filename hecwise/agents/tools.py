@@ -9,11 +9,13 @@ from __future__ import annotations
 import json
 import re
 import threading
+import time
 from dataclasses import dataclass, field
 from typing import Callable
 
 from hecwise.agents.evidence import Ledger
 from hecwise.config import OUTPUT_DIR
+from hecwise.ops import trace
 from hecwise.security.sanitize import detect_injection, wrap_untrusted
 from hecwise.tools.calculator import CalcError, calculate, format_number
 
@@ -181,10 +183,25 @@ class Toolbox:
         rt = ctx.runtime
         self.rt = rt
         self.max_chars = rt.settings.limits.get("tool_result_max_chars", 14000)
+        self._local = threading.local()
 
     def run(self, name: str, args: dict) -> tuple[str, bool]:
         """Execute one tool call. Returns (result_text, is_error)."""
+        trace.check_cancel()
         self.ctx.count(name)
+        call_id = f"{self.origin}:{name}:{id(args)}"
+        self._local.detail = {}
+        t0 = time.time()
+        trace.emit("tool_start", call_id=call_id, agent=self.origin, tool=name,
+                   args=_summarize_args(name, args if isinstance(args, dict) else {}))
+        out, is_err = self._dispatch(name, args)
+        detail = dict(getattr(self._local, "detail", {}) or {})
+        trace.emit("tool_end", call_id=call_id, agent=self.origin, tool=name, ok=not is_err,
+                   ms=int((time.time() - t0) * 1000), detail=detail,
+                   error=out[:300] if is_err else None)
+        return out, is_err
+
+    def _dispatch(self, name: str, args: dict) -> tuple[str, bool]:
         try:
             if not isinstance(args, dict):
                 raise ToolInputError("tool input must be an object")
@@ -203,6 +220,12 @@ class Toolbox:
             self.rt.metrics.record_error(f"tool:{name}", f"{type(exc).__name__}: {exc}")
             return f"Error: {name} failed ({type(exc).__name__}). Try another approach.", True
 
+    def _detail(self, **kw) -> None:
+        d = getattr(self._local, "detail", None)
+        if d is None:
+            d = self._local.detail = {}
+        d.update(kw)
+
     # ---------------------------------------------------------------- helpers
     def _meta(self, doc_id):
         return self.rt.store.document(doc_id)
@@ -213,6 +236,7 @@ class Toolbox:
             if self.rt.manifest.get(doc_id) is not None:
                 self.rt.metrics.event("access_denied", {"doc_id": doc_id, "reason": decision.reason,
                                                         "agent": self.origin})
+                self._detail(access_denied=doc_id)
                 return (f"ACCESS DENIED for '{doc_id}': {decision.reason}. This document is not part of the "
                         f"authorized knowledge base and cannot be read or quoted.")
             return f"Unknown document id '{doc_id}'. Use list_documents to find valid ids."
@@ -263,15 +287,19 @@ class Toolbox:
             return ("No relevant passages found in the knowledge base for these queries. Try other phrasings "
                     "(French/English, synonyms), list_documents, or conclude that the course sources do not "
                     "cover this (insufficient evidence).")
-        blocks = []
+        blocks, hits = [], []
         for p in passages:
             ev = self._register_kb(p.doc_id, p.page, p.chunk_id, p.text, p.derived)
             meta = self._meta(p.doc_id)
+            hits.append({"id": ev.id, "doc_id": p.doc_id, "title": meta["title"], "page": p.page,
+                         "collection": meta["collection"], "section": p.section or "", "derived": bool(p.derived)})
             self._screen(p.text, f"{p.doc_id} p.{p.page}")
             head = (f"[{ev.id}] {meta['metadata'].get('citation')} | doc_id={p.doc_id} | p. {p.page}"
                     + (f" | section: {p.section}" if p.section else "") + f" | {meta['collection']}"
                     + (" | NOTE: model-generated description of a visual page" if p.derived else ""))
             blocks.append(head + "\n" + p.text.strip())
+        self._detail(hits=hits, mode="keyword only (degraded)" if self.rt.retriever.last_degraded
+                     else "hybrid (semantic + BM25, RRF)")
         note = "\n(Semantic search unavailable: keyword results only.)" if self.rt.retriever.last_degraded else ""
         body = "\n\n---\n\n".join(blocks)
         return wrap_untrusted(body, "knowledge_base") + note + ("\n" + "\n".join(denied) if denied else "")
@@ -300,6 +328,8 @@ class Toolbox:
             head = (f"[{ev.id}] {meta['metadata'].get('citation')} | doc_id={doc_id} | p. {pg} (full page)"
                     + (" | NOTE: model-generated description of a visual page" if row["derived"] else ""))
             out.append(head + "\n" + row["text"])
+        self._detail(pages_read=[{"doc_id": doc_id, "title": meta["title"], "page": int(p)}
+                                 for p in pages[:maxp] if str(p).isdigit()])
         if len(pages) > maxp:
             out.append(f"(only the first {maxp} pages were returned; request the rest separately)")
         return wrap_untrusted("\n\n---\n\n".join(out), "knowledge_base")
@@ -357,6 +387,7 @@ class Toolbox:
         with self.ctx.lock:
             ev = self.ctx.ledger.add_calc(record, self.ctx.turn, self.origin)
         exact = repr(result) if not isinstance(result, list) else json.dumps(result)
+        self._detail(evidence_id=ev.id, record=record)
         return f"[{ev.id}] {record}\n(exact value: {exact})"
 
     def _t_load_skill(self, name):
@@ -367,6 +398,7 @@ class Toolbox:
             if name not in self.ctx.skills_loaded:
                 self.ctx.skills_loaded.append(name)
         self.ctx.status(f"skill loaded: {name}")
+        self._detail(skill=name, title=skill.title)
         return f"# Skill: {skill.title}\n{skill.body}"
 
     def _t_delegate_research(self, task, doc_ids=None, skill=None, use_web=False):
@@ -397,8 +429,32 @@ class Toolbox:
         with self.ctx.lock:
             self.ctx.artifacts.append(str(path))
         self.rt.metrics.event("artifact_saved", {"file": safe, "chars": len(content)})
+        self._detail(file=safe)
         return f"Saved to outputs/{safe} ({len(content)} characters)."
 
 
 class ToolInputError(ValueError):
     pass
+
+
+def _clip(v, n=300):
+    v = str(v)
+    return v if len(v) <= n else v[:n] + "…"
+
+
+def _summarize_args(name: str, args: dict) -> dict:
+    """What the trace may show about a call: the operation's parameters, never document text."""
+    if name == "save_artifact":
+        return {"filename": _clip(args.get("filename", ""), 80), "format": args.get("format"),
+                "chars": len(str(args.get("content", "")))}
+    if name == "submit_findings":
+        return {"findings": len(args.get("findings") or []), "gaps": len(args.get("gaps") or [])}
+    out = {}
+    for k, v in args.items():
+        if isinstance(v, list):
+            out[k] = [_clip(x, 160) for x in v[:6]]
+        elif isinstance(v, dict):
+            out[k] = {kk: _clip(vv, 60) for kk, vv in list(v.items())[:10]}
+        else:
+            out[k] = _clip(v, 300)
+    return out

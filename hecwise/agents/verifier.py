@@ -10,6 +10,7 @@ import json
 from hecwise.agents.evidence import cited_ids
 from hecwise.agents.prompts import VERIFIER, VERIFIER_SCHEMA
 from hecwise.llm.client import LLMError, text_of
+from hecwise.ops import trace
 
 MAX_EVIDENCE_CHARS = 60000
 
@@ -19,6 +20,7 @@ def verify_answer(ctx, *, question: str, answer: str, det_report_text: str) -> d
     ctx.agent("verifier")
     ctx.status("independent verification")
     ids = cited_ids(answer)
+    trace.emit("verify_start", evidence_ids=ids[:40])
     parts, total = [], 0
     for eid in ids:
         ev = ctx.ledger.get(eid)
@@ -54,18 +56,27 @@ def verify_answer(ctx, *, question: str, answer: str, det_report_text: str) -> d
                              max_tokens=16000)
     except LLMError as exc:
         rt.metrics.event("verification_failed", {"kind": exc.kind})
+        trace.emit("verify_end", ok=False, error=exc.user_message)
         return None
     if resp.stop_reason not in ("end_turn", "stop_sequence"):
         rt.metrics.event("verification_failed", {"stop_reason": resp.stop_reason})
+        trace.emit("verify_end", ok=False, error=f"stop reason {resp.stop_reason}")
         return None
     try:
         data = json.loads(text_of(resp))
     except json.JSONDecodeError:
         rt.metrics.event("verification_failed", {"kind": "invalid_json"})
+        trace.emit("verify_end", ok=False, error="invalid JSON")
         return None
     verdicts: dict[str, int] = {}
     for c in data.get("claims", []):
         verdicts[c.get("verdict", "?")] = verdicts.get(c.get("verdict", "?"), 0) + 1
+    trace.emit("verify_end", ok=True, verdicts=verdicts,
+               claims=[{"claim": str(c.get("claim", ""))[:400], "verdict": c.get("verdict"),
+                        "evidence": c.get("citations") or [], "kind": c.get("kind"),
+                        "note": str(c.get("issue") or "")[:300]}
+                       for c in data.get("claims", [])[:30]],
+               uncited=len(data.get("uncited_material_claims", [])))
     rt.metrics.event("verification", {"claims": len(data.get("claims", [])), "verdicts": verdicts,
                                       "uncited": len(data.get("uncited_material_claims", []))})
     return data

@@ -1,0 +1,195 @@
+# HECwise Prompt Library — ready-to-use, editable prompt templates for students.
+# Text in [square brackets] is a placeholder to replace before sending.
+# `skill` names the HECwise skill the prompt usually activates; the orchestrator still
+# selects skills automatically, so prompts never force a mode.
+
+categories:
+  - id: learning
+    title: Course Learning
+    icon: book
+    description: Understand and revise the concepts of the course, with exercises grounded in the slides.
+    prompts:
+      - id: explain-concept
+        title: Explain a course concept
+        description: A clear explanation with the course's own definitions, an example and the source slides.
+        skill: academic-learning
+        template: "Explain [concept, e.g. the difference between generative AI and AI agents] as it is presented in the course. Start with the course definition, then give a concrete accounting or finance example, and cite the slides you used."
+      - id: quiz
+        title: Create a revision quiz
+        description: Five questions of increasing difficulty with answers and source pages.
+        skill: academic-learning
+        template: "Create a 5-question revision quiz on [topic, e.g. hallucinations and their mitigation] based on the course materials. Mix multiple-choice and short-answer questions, give the correct answers at the end and the page where each answer can be found."
+      - id: compare-concepts
+        title: Compare two concepts
+        description: A side-by-side table of two notions from the course.
+        skill: academic-learning
+        template: "Compare [concept A] and [concept B] in a table (definition, purpose, example in accounting/finance, limitations), using only what the course materials say. Flag anything that comes from general knowledge."
+      - id: explique-fr
+        title: Expliquer en français
+        description: Une explication en français, avec les sources du cours.
+        skill: academic-learning
+        template: "Explique-moi [notion, p. ex. la différence entre un workflow agentique et un simple prompt] telle qu'elle est présentée dans le cours, avec un exemple en comptabilité ou en contrôle de gestion. Cite les diapositives utilisées."
+
+  - id: papers
+    title: Scientific Paper Analysis
+    icon: paper
+    description: Structured extraction from the academic readings of the course.
+    prompts:
+      - id: paper-structured
+        title: Structured paper analysis
+        description: Research question, theory, method, sample, results, contributions and limitations.
+        skill: paper-analysis
+        template: "Analyse the paper [author and year, e.g. Kokina et al. (2025)] with a structured extraction: research question, theoretical framing, method, sample/data, main results, contributions, limitations, and relevance for accounting practice. Cite page numbers."
+      - id: paper-summary-short
+        title: One-paragraph summary
+        description: A precise abstract-length summary for revision.
+        skill: paper-analysis
+        template: "Summarise [paper] in one paragraph of about 120 words: what the authors studied, how, what they found and why it matters for accounting or finance. Cite the pages."
+      - id: paper-method
+        title: Critique the method
+        description: Assess the strength of the evidence and its limits.
+        skill: paper-analysis
+        template: "Critically assess the research design of [paper]: is the method appropriate for the research question, what are the threats to validity, and how far can the results be generalised? Separate what the authors state from your own assessment."
+
+  - id: literature
+    title: Literature Review
+    icon: layers
+    description: Plan a review with the course's four-stage agentic protocol.
+    prompts:
+      - id: lit-plan
+        title: Plan a literature review
+        description: Research questions, scope, Boolean search string and selection criteria.
+        skill: literature-review
+        template: "Help me plan a literature review on [topic, e.g. AI adoption in auditing] following the course's four-stage protocol. Propose research questions, the scope, a Boolean search string, inclusion/exclusion criteria and how the agentic workflow would support each stage."
+      - id: lit-compare
+        title: Compare readings on a theme
+        description: What several course readings say about the same question.
+        skill: literature-review
+        template: "What do the course readings say about [theme, e.g. how AI changes the work of professionals]? Compare at least three readings, show where they agree or disagree, and cite each one."
+      - id: lit-gaps
+        title: Identify research gaps
+        description: Gaps and future research directions across the readings.
+        skill: literature-review
+        template: "Based on the academic readings in the knowledge base, which research gaps on [topic] are explicitly mentioned by the authors? Distinguish gaps stated in the papers from gaps you infer."
+
+  - id: workflow
+    title: Agentic Workflow Design
+    icon: workflow
+    description: Design an agentic workflow with the professor's seven-step method.
+    prompts:
+      - id: seven-steps
+        title: Design a workflow in seven steps
+        description: From the system as a whole to running and delivering, with controls.
+        skill: agentic-workflow-design
+        template: "Design an agentic workflow for [business problem, e.g. monthly variance analysis for a controlling team] using the course's seven-step method. Produce each step as a section, include the human-in-the-loop controls, and add a workflow diagram."
+      - id: workflow-review
+        title: Review my workflow design
+        description: Check a draft design against the seven steps.
+        skill: agentic-workflow-design
+        template: "Here is my draft agentic workflow: [paste your design]. Review it against the seven-step method from the course: what is missing, which controls are weak, and what would you change first?"
+      - id: logitech-lessons
+        title: Learn from the Logitech example
+        description: How the course's landscape monitor was built.
+        skill: agentic-workflow-design
+        template: "Walk me through how the Logitech landscape monitor in the course was designed: its output, vocabulary, workflow steps and controls. What can I reuse for a monitor on [industry or company]?"
+
+  - id: case
+    title: Case Study Analysis
+    icon: briefcase
+    description: Work on the McKinsey Lilli case brief and other business cases.
+    prompts:
+      - id: case-decision
+        title: Frame the case decision
+        description: Who decides what, the options and the criteria.
+        skill: case-study-analysis
+        template: "Using the Lilli case brief, frame the decision the Senior Partners face: the options, the decision criteria and the main risks of each option. Cite the brief."
+      - id: case-presentation
+        title: Prepare a case presentation
+        description: A storyline for a 30-minute case presentation.
+        skill: case-study-analysis
+        template: "Prepare the storyline for our case presentation on [case]: key question, situation, options, recommendation and implementation, in 8 to 10 slides. Indicate which facts come from the case materials."
+      - id: case-numbers
+        title: Prepare the numbers
+        description: The figures to compute, with explicit assumptions.
+        skill: quantitative-analysis
+        template: "Which numbers should we prepare for the [case] discussion? List the calculations, the inputs available in the materials, the assumptions we would need, and compute what can be computed."
+
+  - id: strategy
+    title: Business & Strategic Analysis
+    icon: compass
+    description: PESTEL, five forces, SWOT and landscape monitoring with the course vocabulary.
+    prompts:
+      - id: framework-choice
+        title: Choose the right framework
+        description: Which strategy framework fits the question.
+        skill: strategic-analysis
+        template: "I want to analyse [question, e.g. how AI regulation affects audit firms]. Which framework from the course (PESTEL, five forces, SWOT, landscape monitoring) fits best, and why? Then apply it briefly."
+      - id: pestel
+        title: PESTEL analysis
+        description: A structured PESTEL with signals and insights.
+        skill: strategic-analysis
+        template: "Run a PESTEL analysis of [company or industry] focused on AI adoption. For each dimension give signals and the resulting insight, labelled Alert, Trend or Opportunity as in the course."
+
+  - id: quant
+    title: Financial & Quantitative Analysis
+    icon: calculator
+    description: Deterministic calculations with explicit assumptions — never mental arithmetic.
+    prompts:
+      - id: npv
+        title: NPV and payback of an AI project
+        description: Investment appraisal with stated assumptions.
+        skill: quantitative-analysis
+        template: "Compute the NPV, IRR and payback period of an AI project costing [initial investment] with annual savings of [amount] over [years] years at a discount rate of [rate]%. Show the assumptions and the calculation."
+      - id: growth
+        title: Growth projection
+        description: Compound growth, CAGR and sensitivity.
+        skill: quantitative-analysis
+        template: "If [metric] is [value] today and grows by [rate]% per year, what is it in [n] years? Also give the CAGR between [value A] and [value B], and a quick sensitivity with ±2 points."
+      - id: productivity
+        title: Productivity impact
+        description: Time savings translated into capacity and cost.
+        skill: quantitative-analysis
+        template: "A team of [n] analysts spends [hours] hours per week on [task]. If AI reduces that time by [percent]%, what is the annual capacity freed in FTE and in cost at [cost per hour] per hour? State the assumptions."
+
+  - id: governance
+    title: AI Governance & Risk
+    icon: shield
+    description: Risks, controls and professional responsibility when using AI.
+    prompts:
+      - id: risk-register
+        title: Build a risk register
+        description: Risks, likelihood, impact and controls for an AI use case.
+        skill: ai-governance-risk
+        template: "Build a risk register for using generative AI in [process, e.g. audit documentation]: risks (hallucination, confidentiality, shadow AI, accountability…), likelihood, impact and controls. Ground it in the course materials and readings."
+      - id: controls
+        title: Controls for an agentic system
+        description: Which human and automated controls to put where.
+        skill: ai-governance-risk
+        template: "Which controls should an agentic system for [use case] include so that its outputs can be trusted in a professional services firm? Distinguish preventive, detective and human-in-the-loop controls."
+
+  - id: research
+    title: Research & Evidence Extraction
+    icon: search
+    description: Find and extract traceable evidence across the knowledge base.
+    prompts:
+      - id: evidence-table
+        title: Evidence table
+        description: Every relevant finding with its source and page.
+        skill: research-evidence
+        template: "Find all the evidence in the course materials about [question, e.g. the productivity effects of generative AI]. Present it as a table: finding, source, page, strength of evidence."
+      - id: figure-check
+        title: Check a figure
+        description: Verify a number and where it comes from.
+        skill: evidence-verification
+        template: "Is it correct that [claim with a number, e.g. 95% of organisations see no P&L impact from GenAI]? Find the exact source and page, quote it, and explain any nuance."
+
+  - id: consulting
+    title: Consulting Applications
+    icon: spark
+    description: First drafts for professional deliverables, with an AI-use disclosure.
+    prompts:
+      - id: proposal
+        title: Draft a proposal outline
+        description: A first-draft consulting proposal structure.
+        skill: consulting-proposal
+        template: "Draft a first-draft consulting proposal outline for [company] on [topic, e.g. introducing AI agents in the finance function]: context, objectives, approach, workplan, team and risks. Mark what is assumed and add an AI-use disclosure."

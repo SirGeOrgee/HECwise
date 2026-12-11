@@ -14,6 +14,7 @@ from datetime import date
 
 from hecwise.agents.prompts import WEB
 from hecwise.llm.client import LLMError, text_of
+from hecwise.ops import trace
 from hecwise.security.sanitize import check_outbound_query, detect_injection, wrap_untrusted
 
 
@@ -66,8 +67,10 @@ def run_web_research(ctx, *, question: str, origin: str) -> str:
     ctx.agent("web")
     protected = [e.text for e in ctx.ledger.items.values() if e.kind == "kb"]
     ok, reason = check_outbound_query(question, protected, rt.manifest.restricted_terms())
+    trace.emit("agent_start", agent="web", question=question[:300])
     if not ok:
         rt.metrics.event("outbound_blocked", {"reason": reason, "agent": origin})
+        trace.emit("agent_end", agent="web", ok=False, blocked=True, reason=reason)
         return (f"Web query blocked by the privacy filter: {reason}. Rephrase as a short, generic question "
                 f"without document excerpts or restricted material.")
     ctx.status(f"web search: {question[:70]}")
@@ -92,6 +95,7 @@ def run_web_research(ctx, *, question: str, origin: str) -> str:
             messages.append({"role": "assistant", "content": resp.content})
     except LLMError as exc:
         rt.metrics.event("web_failed", {"kind": exc.kind})
+        trace.emit("agent_end", agent="web", ok=False, error=exc.user_message)
         return f"Web research unavailable right now ({exc.user_message}). Tell the user honestly."
 
     sources = _collect_sources(all_blocks)
@@ -116,6 +120,9 @@ def run_web_research(ctx, *, question: str, origin: str) -> str:
                     + (f", {f.get('date')}" if f.get("date") else ""))
     rt.metrics.event("web_research", {"sources_returned": len(sources), "findings_kept": len(kept),
                                       "findings_dropped": len(dropped)})
+    trace.emit("agent_end", agent="web", ok=True, sources_returned=len(sources), findings_kept=len(kept),
+               findings_dropped=len(dropped),
+               urls=[{"url": v["url"], "title": v.get("title", "")[:120]} for v in list(sources.values())[:10]])
     if not kept:
         msg = "Web research found no verifiable findings (no finding had a URL actually returned by search)."
         if data.get("notes"):

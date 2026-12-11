@@ -33,8 +33,15 @@ class HECwise:
     def list_conversations(self):
         return list_conversations(self.runtime.settings.conversations_dir)
 
-    def chat(self, conv: Conversation, message: str, status=lambda m: None, force_verify: bool = False) -> TurnResult:
-        return run_turn(self, conv, message, status=status, force_verify=force_verify)
+    def chat(self, conv: Conversation, message: str, status=lambda m: None, force_verify: bool = False,
+             preferences: dict | None = None) -> TurnResult:
+        return run_turn(self, conv, message, status=status, force_verify=force_verify, preferences=preferences)
+
+    def persist(self, conv: Conversation) -> None:
+        """Save conversation state. The CLI stores JSON files; the web server overrides this
+        to store the same state in its database, per user."""
+        if self.runtime.settings.privacy.get("save_conversations", True):
+            conv.save(self.runtime.settings.conversations_dir)
 
     # ------------------------------------------------------- human in the loop
     def set_web(self, conv: Conversation, enabled: bool) -> None:
@@ -77,16 +84,23 @@ class HECwise:
             conv.turns.append(Turn(user="[user requested independent verification of the previous answer]",
                                    answer=summary, scope="conversational", quality_status="verification_report",
                                    evidence_ids=[], ts=time.time()))
-            if rt.settings.privacy.get("save_conversations", True):
-                conv.save(rt.settings.conversations_dir)
+            self.persist(conv)
         return result
 
     # --------------------------------------------------------------- knowledge
     def ingest(self, use_vision: bool = True, force: bool = False, progress=None):
+        from hecwise.ops import trace
+
         rt = self.runtime
-        rt.metrics.begin_turn(f"ingest-{int(time.time())}", "ingestion")
-        return ingest(rt.store, rt.manifest, rt.embedder, rt.settings, llm=rt.llm, use_vision=use_vision,
-                      force=force, progress=progress)
+        scope = trace.ensure()
+        previous = scope.source
+        scope.source = "ingestion"
+        try:
+            rt.metrics.begin_turn(f"ingest-{int(time.time())}", "ingestion")
+            return ingest(rt.store, rt.manifest, rt.embedder, rt.settings, llm=rt.llm, use_vision=use_vision,
+                          force=force, progress=progress)
+        finally:
+            scope.source = previous
 
     def documents(self, collection: str | None = None) -> list[dict]:
         docs = self.runtime.store.documents()

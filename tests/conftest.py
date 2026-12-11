@@ -59,6 +59,19 @@ def response(blocks, stop_reason="end_turn", model="claude-opus-5-5"):
     return SimpleNamespace(content=blocks, stop_reason=stop_reason, usage=usage, model=model, container=None)
 
 
+class _FakeStream:
+    """Mimics the SDK stream: iterable (events) and get_final_message()."""
+
+    def __init__(self, resp):
+        self.resp = resp
+
+    def __iter__(self):
+        return iter(())
+
+    def get_final_message(self):
+        return self.resp
+
+
 class FakeAnthropic:
     """Scripted client. `script` handles orchestrator/research calls in order;
     `verifier` produces the JSON for calls that request structured output."""
@@ -80,6 +93,6 @@ class FakeAnthropic:
                 else:
                     item = outer.script.pop(0)
                     resp = item(kwargs) if callable(item) else item
-                yield SimpleNamespace(get_final_message=lambda: resp)
+                yield _FakeStream(resp)
 
         self.beta = SimpleNamespace(messages=_Messages())

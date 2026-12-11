@@ -1,0 +1,224 @@
+"""Web layer tests (MOCKED: scripted fake Anthropic client and fake embedder, no network).
+They cover authentication, CSRF, role enforcement, conversation isolation, run streaming,
+document permissions, server-side Web enforcement and manifest editing safety."""
+import json
+import shutil
+
+import pytest
+from fastapi.testclient import TestClient
+
+from hecwise.kb.chunking import chunk_pages
+from hecwise.kb.parsing import Page
+from hecwise.runtime import build_runtime
+from hecwise.web.appdb import AppDB
+from hecwise.web.passwords import hash_password, password_problem, verify_password
+from tests.conftest import FakeAnthropic, FakeEmbedder, block_text, block_tool, response
+
+PW = {"admin": "Admin-Passphrase-42", "alice": "Alice-Passphrase-42", "bob": "Bob-Passphrase-42"}
+H = {"X-HECwise": "1"}
+TAG = '\n<hecwise scope="in_scope" verify="no"/>'
+
+
+@pytest.fixture
+def web(settings, tmp_path, monkeypatch):
+    monkeypatch.setenv("HECWISE_TRAFFIC_SOURCE", "test")
+    from hecwise.web.server import create_app
+
+    script = [response([block_tool("search_knowledge_base", {"queries": ["impact P&L"]}, "t1")], stop_reason="tool_use"),
+              response([block_text("95 % des organisations n'ont aucun impact mesurable [E1]." + TAG)])]
+    fake = FakeAnthropic(script)
+    emb = FakeEmbedder()
+    rt = build_runtime(settings=settings, llm_client=fake, embedder=emb)
+    pages = [Page(5, "95 % des organisations ne constatent aucun impact mesurable de la GenAI sur leur P&L.")]
+    chunks = chunk_pages("intro-ai-2026", pages)
+    rt.store.upsert_document(doc_id="intro-ai-2026", path="knowledge_base/course_materials/x.pdf", sha256="x",
+                             title="Introduction à l'IA", collection="course_materials",
+                             metadata={"citation": "El Fassi (2026)", "authors": ["I. El Fassi"], "year": 2026},
+                             pages=pages, chunks=chunks, embeddings=emb.embed([c.text for c in chunks]),
+                             embed_model="fake-embed")
+    db = AppDB(tmp_path / "app.sqlite")
+    db.create_user("admin", PW["admin"], "admin", "Admin")
+    db.create_user("alice", PW["alice"], "student", "Alice")
+    db.create_user("bob", PW["bob"], "student", "Bob")
+    app = create_app(runtime=rt, appdb=db)
+    return app, db
+
+
+def client(app, user=None):
+    c = TestClient(app, base_url="http://testserver")
+    if user:
+        r = c.post("/api/auth/login", json={"username": user, "password": PW[user]}, headers=H)
+        assert r.status_code == 200, r.text
+    return c
+
+
+# ------------------------------------------------------------------ passwords
+def test_password_hashing_and_policy():
+    h = hash_password("Correct-Horse-1")
+    assert h.startswith("scrypt$") and "Correct-Horse-1" not in h
+    assert verify_password("Correct-Horse-1", h) and not verify_password("wrong", h)
+    assert not verify_password("anything", None)
+    assert password_problem("short", "x") and password_problem("alice-is-great-1", "alice")
+    assert password_problem("Correct-Horse-1", "alice") is None
+
+
+# ------------------------------------------------------------------ auth & CSRF
+def test_login_session_cookie_and_logout(web):
+    app, _ = web
+    c = client(app)
+    assert c.get("/api/auth/session").json() == {"user": None}
+    assert c.get("/api/conversations").status_code == 401
+    assert c.post("/api/auth/login", json={"username": "alice", "password": "nope"}, headers=H).status_code == 401
+    r = c.post("/api/auth/login", json={"username": "alice", "password": PW["alice"]}, headers=H)
+    assert r.status_code == 200 and r.json()["user"]["role"] == "student"
+    cookie = r.headers["set-cookie"].lower()
+    assert "httponly" in cookie and "samesite=strict" in cookie and "password" not in r.text.lower()
+    assert c.get("/api/auth/session").json()["user"]["username"] == "alice"
+    c.post("/api/auth/logout", headers=H)
+    assert c.get("/api/conversations").status_code == 401
+
+
+def test_login_rate_limited(web):
+    app, _ = web
+    c = client(app)
+    codes = [c.post("/api/auth/login", json={"username": "bob", "password": "bad"}, headers=H).status_code for _ in range(6)]
+    assert codes[:5] == [401] * 5 and codes[5] == 429
+
+
+def test_csrf_header_and_origin_required(web):
+    app, _ = web
+    c = client(app, "alice")
+    assert c.post("/api/conversations", json={}).status_code == 403
+    assert c.post("/api/conversations", json={}, headers={**H, "Origin": "http://evil.example"}).status_code == 403
+    assert c.post("/api/conversations", json={}, headers=H).status_code == 200
+
+
+def test_security_headers(web):
+    app, _ = web
+    r = client(app).get("/")
+    assert "script-src 'self'" in r.headers["content-security-policy"]
+    assert r.headers["x-content-type-options"] == "nosniff"
+    assert client(app).get("/api/auth/session").headers["cache-control"] == "no-store"
+
+
+# ------------------------------------------------------------------ roles & isolation
+def test_admin_endpoints_require_admin(web):
+    app, _ = web
+    student, admin = client(app, "alice"), client(app, "admin")
+    for path in ("/api/admin/ragops", "/api/admin/users", "/api/admin/kb", "/api/admin/health", "/api/admin/audit"):
+        assert student.get(path).status_code == 403, path
+        assert admin.get(path).status_code == 200, path
+    assert student.post("/api/admin/users", json={"username": "eve", "password": "Eve-Passphrase-1", "role": "admin"},
+                        headers=H).status_code == 403
+
+
+def test_admin_cannot_remove_last_admin_or_self(web):
+    app, db = web
+    admin = client(app, "admin")
+    me = admin.get("/api/auth/me").json()["user"]
+    assert admin.patch(f"/api/admin/users/{me['id']}", json={"role": "student"}, headers=H).status_code in (400, 409)
+    assert admin.delete(f"/api/admin/users/{me['id']}", headers=H).status_code in (400, 409)
+
+
+def test_conversations_are_isolated(web):
+    app, _ = web
+    alice, bob, admin = client(app, "alice"), client(app, "bob"), client(app, "admin")
+    cid = alice.post("/api/conversations", json={}, headers=H).json()["id"]
+    assert alice.get(f"/api/conversations/{cid}").status_code == 200
+    for other in (bob, admin):
+        assert other.get(f"/api/conversations/{cid}").status_code == 404
+        assert other.delete(f"/api/conversations/{cid}", headers=H).status_code == 404
+        assert other.post(f"/api/conversations/{cid}/messages", json={"text": "hi"}, headers=H).status_code == 404
+        assert all(c["id"] != cid for c in other.get("/api/conversations").json())
+
+
+# ------------------------------------------------------------------ chat run (mocked LLM)
+def test_message_run_streams_events_and_persists(web):
+    app, _ = web
+    alice = client(app, "alice")
+    cid = alice.post("/api/conversations", json={}, headers=H).json()["id"]
+    run_id = alice.post(f"/api/conversations/{cid}/messages", json={"text": "Quel impact sur le P&L ?"}, headers=H).json()["run_id"]
+    events = []
+    with alice.stream("GET", f"/api/runs/{run_id}/events") as s:
+        for line in s.iter_lines():
+            if line.startswith("data: "):
+                events.append(json.loads(line[6:]))
+    types = [e["type"] for e in events]
+    assert types[0] == "turn_start" and types[-1] == "done"
+    assert {"llm_start", "tool_start", "tool_end", "scope", "final_gate"} <= set(types)
+    tool_end = next(e for e in events if e["type"] == "tool_end")
+    assert tool_end["tool"] == "search_knowledge_base" and tool_end["detail"]["hits"][0]["doc_id"] == "intro-ai-2026"
+    msg = events[-1]["message"]
+    assert msg["sources"][0]["id"] == "E1" and msg["sources"][0]["page"] == 5 and msg["web_enabled"] is False
+    stored = alice.get(f"/api/conversations/{cid}").json()
+    assert len(stored["messages"]) == 1 and stored["conversation"]["title"] != "New conversation"
+    # another user cannot attach to the run
+    assert client(app, "bob").get(f"/api/runs/{run_id}/events").status_code == 404
+
+
+def test_message_length_limit(web):
+    app, _ = web
+    alice = client(app, "alice")
+    cid = alice.post("/api/conversations", json={}, headers=H).json()["id"]
+    assert alice.post(f"/api/conversations/{cid}/messages", json={"text": "x" * 8001}, headers=H).status_code == 422
+
+
+# ------------------------------------------------------------------ web access enforcement
+def test_global_web_switch_enforced_server_side(web):
+    app, _ = web
+    admin, alice = client(app, "admin"), client(app, "alice")
+    cid = alice.post("/api/conversations", json={}, headers=H).json()["id"]
+    assert alice.put(f"/api/conversations/{cid}/web", json={"enabled": True}, headers=H).json()["web_enabled"]
+    assert admin.put("/api/admin/settings", json={"key": "web_allowed", "value": False}, headers=H).status_code == 200
+    cid2 = alice.post("/api/conversations", json={}, headers=H).json()["id"]
+    assert alice.put(f"/api/conversations/{cid2}/web", json={"enabled": True}, headers=H).status_code == 403
+    assert alice.put("/api/admin/settings", json={"key": "web_allowed", "value": True}, headers=H).status_code == 403
+
+
+# ------------------------------------------------------------------ documents
+def test_document_permissions(web):
+    app, _ = web
+    alice = client(app, "alice")
+    assert any(d["doc_id"] == "intro-ai-2026" for d in alice.get("/api/documents").json()["documents"])
+    assert all(d["doc_id"] != "hbs-maincase" for d in alice.get("/api/documents").json()["documents"])
+    assert alice.get("/api/documents/intro-ai-2026").status_code == 200
+    assert alice.get("/api/documents/intro-ai-2026/pages/5").json()["text"].startswith("95 %")
+    for path in ("/api/documents/hbs-maincase", "/api/documents/hbs-maincase/file", "/api/documents/hbs-maincase/pages/1",
+                 "/api/documents/..%2F..%2F.env/file"):
+        assert alice.get(path).status_code in (403, 404), path
+
+
+def test_restricted_document_cannot_be_enabled_from_admin_ui(web):
+    app, _ = web
+    admin = client(app, "admin")
+    r = admin.put("/api/admin/kb/hbs-maincase/ingest", json={"enabled": True}, headers=H)
+    assert r.status_code in (400, 403)
+
+
+def test_upload_requires_attestation_and_pdf(web):
+    app, _ = web
+    admin = client(app, "admin")
+    form = {"title": "X", "collection": "academic_readings", "language": "en", "authorization": ""}
+    r = admin.post("/api/admin/kb/upload", data=form, files={"file": ("x.pdf", b"%PDF-1.4 test", "application/pdf")}, headers=H)
+    assert r.status_code == 400
+    form["authorization"] = "confirmed"
+    r = admin.post("/api/admin/kb/upload", data=form, files={"file": ("x.pdf", b"MZ not a pdf", "application/pdf")}, headers=H)
+    assert r.status_code == 400
+
+
+# ------------------------------------------------------------------ manifest editing
+def test_manifest_edit_refuses_restricted_and_round_trips(tmp_path):
+    from hecwise.config import CONFIG_DIR
+    from hecwise.web.manifest_edit import set_ingest
+
+    path = tmp_path / "documents.yaml"
+    shutil.copy(CONFIG_DIR / "documents.yaml", path)
+    original = path.read_text(encoding="utf-8")
+    with pytest.raises(Exception):
+        set_ingest("hbs-maincase", True, path=path)
+    assert path.read_text(encoding="utf-8") == original
+    m = set_ingest("davenport-alavi-2023", False, path=path)
+    assert m.get("davenport-alavi-2023").ingest is False
+    m = set_ingest("davenport-alavi-2023", True, path=path)
+    assert m.get("davenport-alavi-2023").ingest is True
+    assert m.get("hbs-maincase").ingest is False

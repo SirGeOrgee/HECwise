@@ -10,7 +10,7 @@ HECwise follows the course's own design method. The seven steps of "Designing an
 | 4. Workflow | Scope gate, then retrieval and analysis (optionally research or web), then deterministic checks, then independent verification, then revision, then the final gate. |
 | 5. Each step | The main conversation is the Orchestrator. Methods are written once as skills. The Research Agent and the Verifier are subagents (their own context and independence). Retrieval, calculation and access control are deterministic code. |
 | 6. Controls | Deterministic checks (eligibility, access, citations, quotations, calculator, outbound filter, caps); an independent reviewing agent; human judgment (/verify, /assume, /feedback); a run log (RAGOps). |
-| 7. Run and deliver | Interactive CLI. Answers are shown to the student and never sent anywhere. Artifacts are written only to `outputs/`. |
+| 7. Run and deliver | Web application and interactive CLI over the same engine. Answers are shown to the student and never sent anywhere. Artifacts are written only to `outputs/`. |
 
 ## Components
 
@@ -131,8 +131,54 @@ Skills are shared methodologies, not agents. The verifier always uses `evidence-
 | Model refusal | server-side fallbacks (beta), then a polite refusal message | platform + code |
 | Unsupported content shown as verified | final gate: status computed in code; unresolved claims appear in a visible caveat | deterministic |
 
-## Persistence and future web interface
+## Persistence and the web application
 
-- `HECwise` in `engine.py` is the only API used by the CLI. Its methods (`chat`, `verify_last`, `set_web`, `set_assumption`, `feedback`, `documents`, `ingest`) map one-to-one onto future HTTP endpoints.
-- A conversation is a JSON document holding turns, the evidence ledger, assumptions and interventions. It has an `owner` field reserved for user accounts and private spaces.
-- Swapping SQLite for Postgres with pgvector, or adding per-user document spaces, would mean adding a `workspace` column to the manifest and the store. The tool-layer access check is the single place to enforce it.
+```
+browser (Preact SPA, no build step)                    python -m hecwise web  (FastAPI + uvicorn)
+  chat · trace · source panel · PDF viewer   ──HTTP──▶  server.py   security middleware (CSRF, CSP, headers),
+  library · KB · skills · settings · admin    ◀──SSE──              session auth, role checks, routes
+                                                        service.py  runs (thread pool), quotas, overrides,
+                                                                    KB admin + ingest job, document access
+                                                        appdb.py    data/app.sqlite: users, sessions, prefs,
+                                                                    conversations (state JSON), messages, audit
+                                                        ragops.py   dashboard queries (ragops.sqlite + app.sqlite)
+                                                            │
+                                                            ▼
+                                     engine.HECwise (same backend as the CLI): orchestrator, agents, tools,
+                                     knowledge store, metrics (ops/metrics.py), trace scope (ops/trace.py)
+```
+
+- **One backend.**
+  - `WebEngine` subclasses `engine.HECwise`. It only overrides `persist()`, so conversation state goes to `app.sqlite` instead of JSON files.
+  - The orchestrator, agents, tools, eligibility policy and quality gate are the same code the CLI runs.
+- **Execution trace.**
+  - Each turn runs inside a `TurnScope` (`ops/trace.py`, a context variable). The scope holds token and cost accounting, the user id, the traffic source and a cancellation flag.
+  - Real code emits structured events:
+    - turn: `turn_start`, `scope`, `final_gate`
+    - models: `llm_start` / `llm_end` (model, tokens, cost, latency)
+    - tools: `tool_start` / `tool_end` (arguments summarised, hits with doc / page, calc records)
+    - agents and checks: `agent_start` / `agent_end`, `checks`, `verify_decision`, `verify_start` / `verify_end` (claim verdicts), `revision_start` / `revision_end`
+  - The browser renders only these events. No step is invented, and model reasoning is never sent. The models run with the API's default thinking display (`omitted`), so no reasoning text even reaches the server, and only operational facts are emitted.
+- **Runs and streaming.**
+  - `POST /api/conversations/{id}/messages` starts a run in a worker thread and returns a `run_id`.
+  - `GET /api/runs/{id}/events?after=n` streams events by SSE and can replay them after a reconnect.
+  - `POST /api/runs/{id}/cancel` sets the cancellation flag. It is checked before every model call, between stream events and at each loop iteration.
+  - The final answer is delivered only after the quality gate. A cancelled turn is not saved.
+- **Authentication and authorization (server-side).**
+  - Passwords are hashed with scrypt.
+  - The session is a random token, stored only as a SHA-256 hash, in an `HttpOnly; SameSite=Strict` cookie, with a 12 h idle timeout and a 7 d maximum.
+  - CSRF protection: every non-GET `/api/` request needs the `X-HECwise: 1` header, and its `Origin` must match.
+  - Logins are rate-limited.
+  - Every conversation query filters by `user_id`. Another user's conversation returns 404, the same answer as a missing one.
+  - Admin routes depend on `admin_user`. The last administrator cannot be removed or demoted.
+- **Documents.**
+  - The catalogue lists only eligible, indexed documents.
+  - Pages and PDFs go through the same eligibility policy as the tools.
+  - A file is served only if it is an eligible PDF under `knowledge_base/`.
+  - Restricted documents (MAINCASE) cannot be enabled from the UI, because `manifest_edit.set_ingest` refuses them in code.
+- **Web access.**
+  - The per-conversation toggle is stored server-side.
+  - The global `web_allowed` override wins. When web is off, the web tool is not even offered to the model.
+- **Limits.** One running answer per user, a global parallel-run cap, 8,000-character messages and student daily message and cost quotas. All are enforced in `service.check_quota`.
+- **Traffic separation.** Every `turns`, `llm_calls` and `events` row carries `user_id` and `source` (web, cli, eval, test, ingestion). A migration added the columns and back-filled history: ingestion turn ids → ingestion, evaluation run windows → eval, everything else → cli. RAGOps filters by source, so tests and evaluations are never counted as real usage.
+- **Credentials.** Credentials stay in `.env` on the server. The browser receives only `set` / `missing` flags.

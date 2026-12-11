@@ -2,7 +2,9 @@
 
 HECwise is an AI assistant for the Master's course **"AI in Accounting, Control and Finance"** (HEC Lausanne). It is a "mini-Lilli": an agentic, retrieval-augmented assistant over the course's slides, readings, methodologies and examples. It cites its sources, verifies important claims and refuses requests that are out of scope.
 
-It is an academic prototype with a command-line interface. The backend is kept separate from the CLI so a web interface can be added later.
+It is an academic prototype with two front ends over one backend: a **web application** (accounts, persistent chats, live workflow trace, document viewer, administration and RAGOps dashboard) and a **command-line interface**. Both call the same engine, agents, tools and knowledge base.
+
+*Independent academic prototype — not affiliated with or endorsed by HEC Lausanne or UNIL.*
 
 Illustrative, abridged transcript (answer text shortened; figures are typical of real runs, not from one specific run):
 
@@ -56,11 +58,54 @@ python -m hecwise ingest      # index the eligible documents (incremental; about
 python -m hecwise             # start the assistant
 ```
 
+## Web application
+
+```bash
+python -m hecwise users init     # once: creates the demo accounts "admin" and "student"
+python -m hecwise web            # serves http://127.0.0.1:8000 (local only by default)
+```
+
+`users init` creates two accounts:
+- **admin** (administrator)
+- **student** (student)
+
+Passwords are never hardcoded. Each password is taken from `HECWISE_INIT_ADMIN_PASSWORD` or `HECWISE_INIT_STUDENT_PASSWORD` if that variable is set (it is then not displayed). Otherwise the command generates a strong random password and shows it once.
+
+More account commands:
+
+```bash
+python -m hecwise users list
+python -m hecwise users create <name> --role student|admin    # generated password, shown once
+python -m hecwise users reset-password <name>
+```
+
+The server binds to `127.0.0.1` and warns if you pass another `--host`. Do not expose it on a network without HTTPS and a review. Set `HECWISE_COOKIE_SECURE=1` behind HTTPS.
+
+**Students:**
+- **Chat.** Conversations are persistent, searchable, renameable and deletable. Answers render markdown, math (KaTeX), tables, code and Mermaid diagrams. From an answer you can copy, regenerate, edit-and-rerun, rate it, or stop it while it runs.
+- **Composer toggles.** **Web** is off by default and enforced by the server. **Workflow** shows the real execution trace, step by step.
+- **Citations.** Clickable `E#` / `W#` / `C#` citations open a source panel. From there the PDF viewer opens at the cited page, or a page-text view highlights the passage.
+- **Library pages:**
+  - Prompt Library (10 categories, editable templates)
+  - Knowledge Base catalogue and knowledge map
+  - Skills page, where each example launches a conversation
+- **Settings:** theme (light, dark or system), language, defaults, password, and your own usage.
+
+**Administrators** also get:
+- **RAGOps** dashboard on real recorded runs. Traffic is split into web app, CLI, evaluation, automated tests and ingestion. It has time ranges and a drill-down per turn.
+- **Users:** create, change role, disable, reset password, and an audit log.
+- **Knowledge Base Management:** status, eligibility, the ingest switch (locked for restricted documents), incremental or forced reindex with a live log, and PDF upload with an authorization attestation.
+- **Health & Evaluations:** checks, runtime overrides (global web switch, verification mode, student quotas), A/B/C results and the technical event log.
+
+Answers appear only after the quality gate. Progress is streamed live (Server-Sent Events), but a draft is never shown as if it were verified.
+
 ## Commands
 
 | CLI | |
 |---|---|
 | `python -m hecwise` | interactive assistant |
+| `python -m hecwise web [--host 127.0.0.1] [--port 8000]` | web application |
+| `python -m hecwise users init / list / create / reset-password` | web accounts |
 | `python -m hecwise ingest [--force] [--no-vision]` | index the eligible documents incrementally (unchanged files are skipped) |
 | `python -m hecwise kb status / scan / policy` | indexed documents / unregistered files / eligibility decision for every document |
 | `python -m hecwise stats` | RAGOps metrics |
@@ -109,9 +154,18 @@ The current decisions:
 ## Tests
 
 ```bash
-pytest -q                                   # 49 offline tests (deterministic + mocked LLM), about 10 s, no API cost
+pytest -q                                   # 64 offline tests (deterministic, mocked LLM, web API), about 15 s, no API cost
 HECWISE_E2E=1 pytest tests/test_e2e.py -v   # 6 real end-to-end API tests (about $1)
 ```
+
+`tests/test_web.py` covers:
+- authentication, sessions, rate limiting and CSRF
+- admin-only endpoints and conversation isolation between users
+- SSE run streaming
+- document permissions (restricted and path-traversal requests are denied)
+- the server-side web switch
+- upload attestation
+- safe manifest editing
 
 The mocked tests cover control flow and the deterministic controls. They do not test answer quality: the evaluation does that (see [docs/EVALUATION.md](docs/EVALUATION.md)).
 
@@ -130,13 +184,18 @@ hecwise/
   ops/metrics.py       RAGOps logging (SQLite)
   llm/client.py        Anthropic wrapper: caching, fallbacks, usage/cost accounting, error handling
   cli/app.py           rich/prompt_toolkit CLI
+  web/                 FastAPI app: server.py (HTTP + SSE + security), service.py (runs, quotas, KB admin),
+                       appdb.py (users, sessions, conversations), ragops.py (dashboard queries),
+                       static/ (no-build Preact SPA, vendored libraries, fonts, CSS design system)
+  ops/trace.py         per-turn execution scope: structured events, cancellation, traffic source
   eval/runner.py       A/B/C evaluation + LLM judge
-config/                settings.yaml (models, limits, pricing), documents.yaml (eligibility manifest)
+config/                settings.yaml (models, limits, pricing), documents.yaml (eligibility manifest),
+                       prompt_library.yaml, skill_cards.yaml (web content)
 eval/dataset.jsonl     37 evaluation items with reference answers and expected sources
 docs/                  architecture, design decisions, evaluation, requirements coverage
 ```
 
-Data that never goes to Git: `.env`, `knowledge_base/`, `reference_materials/`, `data/` (index, RAGOps database, conversations), `outputs/` and `eval/results/`.
+Data that never goes to Git: `.env`, `knowledge_base/`, `reference_materials/`, `data/` (index, RAGOps database, web accounts and conversations in `app.sqlite`), `outputs/` and `eval/results/`.
 
 ## Documentation
 

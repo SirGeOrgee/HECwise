@@ -8,12 +8,14 @@ from hecwise.agents.loop import run_tool_loop
 from hecwise.agents.prompts import RESEARCH
 from hecwise.agents.tools import Toolbox, definitions
 from hecwise.llm.client import LLMError
+from hecwise.ops import trace
 
 
 def run_research(ctx, *, task: str, doc_ids: list[str], skill: str | None, use_web: bool) -> str:
     rt = ctx.runtime
     ctx.agent("research")
     ctx.status("research agent: working")
+    trace.emit("agent_start", agent="research", task=task[:400], doc_ids=doc_ids[:8], skill=skill, web=use_web)
     models, limits = rt.settings.models, rt.settings.limits
     method = ctx.skills.get("research-evidence").body
     extra = ""
@@ -36,11 +38,13 @@ def run_research(ctx, *, task: str, doc_ids: list[str], skill: str | None, use_w
                             max_tokens=16000)
     except LLMError as exc:
         rt.metrics.event("research_failed", {"kind": exc.kind})
+        trace.emit("agent_end", agent="research", ok=False, error=exc.user_message)
         return (f"Research agent failed ({exc.user_message}). Continue with your own searches "
                 f"or tell the user the research could not be completed.")
 
     if not res.stop_payload:
         rt.metrics.event("research_unstructured", {"iterations": res.iterations, "hit_limit": res.hit_limit})
+        trace.emit("agent_end", agent="research", ok=True, structured=False, iterations=res.iterations)
         return ("Research Agent returned unstructured notes (no submit_findings). Evidence IDs inside remain "
                 "valid only if they appear in earlier tool results:\n" + (res.text or "(empty)"))
 
@@ -64,6 +68,9 @@ def run_research(ctx, *, task: str, doc_ids: list[str], skill: str | None, use_w
         lines.append("Gaps / not found in sources:\n" + "\n".join(f"- {g}" for g in p["gaps"]))
     if p.get("synthesis"):
         lines.append("Synthesis (researcher's interpretation): " + p["synthesis"])
+    trace.emit("agent_end", agent="research", ok=True, structured=True, iterations=res.iterations,
+               findings=len(p.get("findings") or []), dropped=dropped, gaps=len(p.get("gaps") or []),
+               contradictions=len(p.get("contradictions") or []))
     rt.metrics.event("research_completed", {"findings": len(p.get("findings") or []), "dropped": dropped,
                                             "iterations": res.iterations, "web": use_web})
     return "\n".join(lines)

@@ -1,0 +1,76 @@
+# Student-facing descriptions of the HECwise skills (Skills & Capabilities page).
+# The agent-facing method lives in hecwise/skills/library/<skill>/SKILL.md.
+academic-learning:
+  purpose: Understand and revise course concepts with explanations, worked examples and quizzes grounded in the slides.
+  use_cases: [Explain a concept from a session, Prepare for the exam with a quiz, Compare two notions from the course]
+  examples:
+    - "What is the difference between generative AI and AI agents, according to the course?"
+    - "Crée-moi un quiz de 5 questions sur les hallucinations."
+  methods: [Course definitions first, Examples in accounting and finance, Exercises with answers and source pages]
+paper-analysis:
+  purpose: Structured analysis of an academic article and its relevance for accounting and finance.
+  use_cases: [Prepare a reading for class, Extract method and results, Assess the strength of evidence]
+  examples:
+    - "Analyse Kokina et al. (2025): research question, method, results and limitations."
+    - "What does Cao et al. find about analysts and AI?"
+  methods: [Extraction schema (question, theory, method, sample, results, contributions, limitations), Quality appraisal labelled as assessment]
+literature-review:
+  purpose: Plan and conduct a literature review with the course's four-stage agentic protocol.
+  use_cases: [Define research questions and scope, Build a Boolean search string, Compare readings on a theme]
+  examples:
+    - "Help me plan a literature review on AI adoption in auditing."
+    - "What do the readings say about how AI changes professional work?"
+  methods: [Four-stage protocol (Davila, El Fassi, Lahrach & Srinivasan 2025), Selection and quality criteria]
+agentic-workflow-design:
+  purpose: Design agentic workflows with the professor's seven-step method, including controls and diagrams.
+  use_cases: [Design a workflow for a business process, Review a draft design, Learn from the Logitech monitor]
+  examples:
+    - "Design an agentic workflow for monthly variance analysis, step by step."
+    - "How was the Logitech landscape monitor built?"
+  methods: [Seven steps — system as a whole, output, vocabulary, workflow, each step, controls, run and deliver]
+case-study-analysis:
+  purpose: Analyse business cases — the decision, options, consequences, risks and recommendation.
+  use_cases: [Frame the decision of the Lilli case, Prepare a case presentation, Weigh options and risks]
+  examples:
+    - "What decision do McKinsey's Senior Partners face in the Lilli case brief?"
+    - "Prepare the storyline of a 30-minute case presentation."
+  methods: [Decision framing, Options and criteria, Risks and implementation]
+strategic-analysis:
+  purpose: Apply strategy frameworks and the landscape-monitoring vocabulary of the course.
+  use_cases: [Choose the right framework, Run a PESTEL, Turn signals into insights]
+  examples:
+    - "Which framework should I use to analyse AI regulation for audit firms?"
+    - "PESTEL of the Swiss banking sector focused on AI."
+  methods: [PESTEL, Porter's five forces, SWOT, Topics → signals → insights (Alert / Trend / Opportunity)]
+ai-governance-risk:
+  purpose: Analyse risks and controls of AI use in professional services.
+  use_cases: [Build a risk register, Define controls for an AI system, Discuss accountability]
+  examples:
+    - "Build a risk register for using generative AI in audit documentation."
+    - "Which controls should an agentic system include to be trusted?"
+  methods: [Risk grid (hallucination, confidentiality, shadow AI, accountability), Preventive / detective / human controls]
+research-evidence:
+  purpose: Retrieve relevant information across sources and extract traceable evidence. Used by the Research Agent.
+  use_cases: [Build an evidence table, Answer multi-document questions, Find what the sources do not cover]
+  examples:
+    - "Find all the evidence in the course on the productivity effects of GenAI."
+  methods: [Search strategy in French and English, Evidence IDs with page references, Explicit gaps]
+evidence-verification:
+  purpose: Check that claims are supported by their cited sources. Used by the Independent Verifier.
+  use_cases: [Check a figure and its source, Verify a quotation, Request an independent check of an answer]
+  examples:
+    - "Is it correct that 95% of organisations see no P&L impact from GenAI? Quote the source."
+  methods: [Claim-by-claim verdicts, Numbers and units, Exact quotations, Corrections before delivery]
+quantitative-analysis:
+  purpose: Financial and numerical analysis with explicit assumptions and a deterministic calculator.
+  use_cases: [NPV / IRR / payback of an AI project, Growth projections, Productivity and capacity effects]
+  examples:
+    - "NPV of a 200k project saving 70k a year for 5 years at 8%?"
+    - "If adoption grows 15% a year, where are we in 4 years?"
+  methods: [Deterministic calculator (no mental arithmetic), Stated assumptions, Sensitivity]
+consulting-proposal:
+  purpose: Draft first-draft consulting proposal outlines from authorized information, with an AI-use disclosure.
+  use_cases: [Proposal structure for a client, Workplan and risks, Disclosure of AI use]
+  examples:
+    - "Draft a proposal outline for introducing AI agents in a finance function."
+  methods: [Context, objectives, approach, workplan, team, risks, Assumptions marked explicitly]

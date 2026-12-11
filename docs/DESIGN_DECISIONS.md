@@ -92,6 +92,29 @@ Other settings:
 ### 12. Observability without storing sensitive content
 RAGOps stores ids, page references, counts, models, tokens, cost estimates, latencies, scope labels, verification outcomes, events (refusals, access denials, injection warnings, fallbacks, interventions) and errors. By default it does not store question text: `log_user_text: false` keeps only the length and a hash. It never stores document text. Conversations are saved locally for `/resume` and can be disabled with `save_conversations: false`.
 
+### 13. Web application: one backend, FastAPI + SSE, and a frontend with no build step
+- **One backend.** The web app wraps `engine.HECwise` instead of re-implementing it, so the CLI and the web share the agents, controls and quality gate. Only persistence differs (`WebEngine.persist`).
+- **SSE rather than WebSockets.** Traffic is one-way: progress events and then the final answer. SSE gives replay after reconnect (`?after=n`) and runs over plain HTTP, with no extra protocol to secure. Cancel is a separate POST.
+- **No token streaming of the answer.** The answer is shown only after deterministic checks and verification. Streaming draft tokens would show unverified text, which the specification forbids. The live trace keeps the wait readable.
+- **Frontend:**
+  - Preact and htm as ES modules, with every library vendored under `static/vendor/`: marked, DOMPurify, KaTeX, highlight.js, Mermaid, Inter and Source Serif 4 fonts, with their licences.
+  - There is no Node toolchain and no CDN. The app runs offline, and the strict CSP (`script-src 'self'`, no `unsafe-eval`) holds.
+  - Markdown is sanitised with DOMPurify. Mermaid runs with `securityLevel: strict`, and its output is sanitised again.
+- **SQLite for accounts and conversations** (`data/app.sqlite`, WAL mode). This matches the local-prototype scope. The existing `ragops.sqlite` is reused and migrated in place (it gains `user_id` and `source` columns), not replaced.
+- **Design.** The visual identity is original:
+  - deep navy, warm paper neutrals and a brass accent
+  - serif display type
+  - a "w" mark whose last stroke rises like a check
+  
+  It uses no university logos or names in the brand, and a disclaimer appears on the login screen and in the sidebar.
+- **Charts** follow a validated categorical palette, run through the dataviz validator for both the light and the dark (#101b30) surface. Each chart has a legend, a tooltip and a table view, and a single axis.
+
+### 14. Server-side enforcement first
+Roles, conversation ownership, document eligibility, the web switch, quotas, the message length and upload attestation are all checked by the server. The frontend only mirrors them, for usability. The administrator's switch is a convenience over `config/documents.yaml`:
+- Edits are textual and validated by re-parsing, with rollback on failure.
+- The switch refuses restricted documents and documents not authorized for external AI processing.
+- Granting that authorization remains a deliberate edit of the manifest by the data owner.
+
 ## Limitations (honest list)
 
 - **Small corpus.** There are 18 documents (16 course documents plus the case brief and the group report). Many professional questions will fall under "insufficient evidence" or general knowledge. That is by design, but it limits usefulness.
@@ -103,11 +126,16 @@ RAGOps stores ids, page references, counts, models, tokens, cost estimates, late
 - **Cost estimates** use list prices cached in `settings.yaml` (2026-11). The provider invoice is authoritative.
 - **Web research** depends on the server-side search tool; snippet-level evidence is weaker than a full page read. No `web` evaluation item was run with web on by default (see EVALUATION.md).
 - **Licensing.** The Cao et al. (JFE) PDF carries a publisher notice that reserves text-and-data-mining and AI-training rights. It is indexed for course retrieval (not training), flagged with a `license_note`, and can be excluded with one line in the manifest. The project owner confirmed on 2026-12-11 that the course licence covers this use.
-- **Single user, local only.** There are no accounts and no concurrent sessions (by design for this phase).
+- **Web app is a local prototype.** It runs on one process with SQLite and in-memory run state: a server restart drops running answers, while saved conversations persist. It needs HTTPS and a deployment review before network exposure. There is no password-reset e-mail flow; an administrator resets passwords.
+- **Cancelled turns.** Tokens of a model call interrupted mid-stream are not recorded in RAGOps, so the cost of stopped answers is slightly under-reported.
+- **Transient API retries** happen inside the Anthropic SDK and are not individually observable. RAGOps reports server-side model fallbacks, user regenerations and errors instead.
+- **Knowledge map.** It is derived from curated manifest topics and skill sources, not from the documents' content. It shows only what the metadata states.
+- **Browser PDF viewer.** The PDF view uses the browser's built-in viewer (`#page=N`). The page-text tab is the fallback and highlights the cited passage.
 
 ## Open issues and next steps
 
 1. *(Resolved 2026-12-11.)* The case brief and the group report were approved and indexed; MAINCASE stays restricted until written authorization.
 2. Human validation of the evaluation (fill in the `results_for_manual_review.csv` columns) before quoting results in the report.
 3. A reranker (a cross-encoder, or Haiku as a cheap LLM reranker) could improve precision on long papers. It was not added because current retrieval quality was adequate in tests.
-4. Web interface: wrap `engine.HECwise` in a small FastAPI app and stream status events through the existing `status` callback.
+4. *(Done 2026-12-11.)* Web interface: see ARCHITECTURE.md, "Persistence and the web application".
+5. Before any shared deployment: HTTPS, `HECWISE_COOKIE_SECURE=1`, a reverse proxy, backups of `data/`, and a fresh security review.

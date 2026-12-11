@@ -13,6 +13,8 @@ import threading
 import time
 from pathlib import Path
 
+from hecwise.ops import trace
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS llm_calls (
     ts REAL, turn_id TEXT, conversation TEXT, agent TEXT, model TEXT,
@@ -32,6 +34,14 @@ CREATE TABLE IF NOT EXISTS events (
 );
 """
 
+# Columns added after the first release (web application). Applied in place, idempotently.
+MIGRATIONS = {
+    "turns": {"user_id": "TEXT", "source": "TEXT"},
+    "llm_calls": {"user_id": "TEXT", "source": "TEXT"},
+    "events": {"user_id": "TEXT", "source": "TEXT"},
+}
+SOURCES = ("web", "cli", "eval", "test", "ingestion")
+
 
 def text_hash(text: str) -> str:
     return hashlib.sha256((text or "").encode("utf-8")).hexdigest()[:16]
@@ -43,24 +53,71 @@ class Metrics:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(str(self.path), check_same_thread=False)
         self.conn.executescript(SCHEMA)
+        self._migrate()
         self.pricing = pricing or {}
         self.log_user_text = log_user_text
         self._lock = threading.Lock()
-        self.turn_id: str | None = None
-        self.conversation: str | None = None
-        self._turn_acc = self._new_acc()
 
-    @staticmethod
-    def _new_acc() -> dict:
-        return {"cost": 0.0, "in": 0, "out": 0, "errors": 0, "calls": 0}
+    def _migrate(self) -> None:
+        added = False
+        for table, cols in MIGRATIONS.items():
+            have = {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")}
+            for col, typ in cols.items():
+                if col not in have:
+                    self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
+                    added = True
+        self.conn.commit()
+        if added:
+            self._backfill_sources()
+
+    def _backfill_sources(self) -> None:
+        """Label rows recorded before the `source` column existed, from real evidence only:
+        ingestion turn ids, and the time windows of the evaluation runs on disk
+        (eval/results/<start>/ ... summary.json written at the end). Everything else was
+        interactive CLI use or developer tests and is labelled 'cli'."""
+        from hecwise.config import ROOT
+
+        windows = []
+        results = ROOT / "eval" / "results"
+        if results.exists():
+            for d in results.iterdir():
+                summary = d / "summary.json"
+                try:
+                    start = time.mktime(time.strptime(d.name, "%Y%m%d-%H%M%S"))
+                except ValueError:
+                    continue
+                if summary.exists():
+                    windows.append((start - 5, summary.stat().st_mtime + 5))
+        for table in ("turns", "llm_calls", "events"):
+            self.conn.execute(f"UPDATE {table} SET source='ingestion' WHERE source IS NULL AND turn_id LIKE 'ingest-%'")
+            for lo, hi in windows:
+                self.conn.execute(f"UPDATE {table} SET source='eval' WHERE source IS NULL AND ts BETWEEN ? AND ?",
+                                  (lo, hi))
+            self.conn.execute(f"UPDATE {table} SET source='cli' WHERE source IS NULL")
+        self.conn.commit()
 
     # ------------------------------------------------------------- turn scope
+    # The scope (turn id, accounting, user, traffic source) is per execution context,
+    # so concurrent turns in the web server never mix their numbers.
+    @property
+    def turn_id(self) -> str | None:
+        s = trace.current()
+        return s.turn_id if s else None
+
+    @property
+    def conversation(self) -> str | None:
+        s = trace.current()
+        return s.conversation if s else None
+
+    @staticmethod
+    def _scope():
+        return trace.ensure()
+
     def begin_turn(self, turn_id: str, conversation: str) -> None:
-        self.turn_id, self.conversation = turn_id, conversation
-        self._turn_acc = self._new_acc()
+        self._scope().start(turn_id, conversation)
 
     def turn_totals(self) -> dict:
-        return dict(self._turn_acc)
+        return dict(self._scope().acc)
 
     # ----------------------------------------------------------------- record
     def estimate_cost(self, model: str, input_tokens: int, output_tokens: int, cache_read: int = 0,
@@ -79,13 +136,16 @@ class Metrics:
                         served_by: str = "") -> float:
         if cost_usd is None:
             cost_usd = self.estimate_cost(model, input_tokens, output_tokens, cache_read, cache_write, web_searches)
+        sc = self._scope()
         with self._lock:
-            self.conn.execute("INSERT INTO llm_calls VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                              (time.time(), self.turn_id, self.conversation, agent, model, input_tokens,
+            self.conn.execute("INSERT INTO llm_calls (ts, turn_id, conversation, agent, model, input_tokens, "
+                              "output_tokens, cache_read, cache_write, web_searches, latency_s, cost_usd, "
+                              "stop_reason, served_by, user_id, source) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                              (time.time(), sc.turn_id, sc.conversation, agent, model, input_tokens,
                                output_tokens, cache_read, cache_write, web_searches, latency_s, cost_usd,
-                               stop_reason, served_by or model))
+                               stop_reason, served_by or model, sc.user_id, sc.source))
             self.conn.commit()
-            a = self._turn_acc
+            a = sc.acc
             a["cost"] += cost_usd
             a["in"] += input_tokens + cache_read + cache_write
             a["out"] += output_tokens
@@ -95,28 +155,36 @@ class Metrics:
     def event(self, kind: str, detail: dict | str = "") -> None:
         if isinstance(detail, dict):
             detail = json.dumps(detail, ensure_ascii=False)
+        sc = self._scope()
         with self._lock:
-            self.conn.execute("INSERT INTO events VALUES (?,?,?,?,?)",
-                              (time.time(), self.turn_id, self.conversation, kind, str(detail)[:2000]))
+            self.conn.execute("INSERT INTO events (ts, turn_id, conversation, kind, detail, user_id, source) "
+                              "VALUES (?,?,?,?,?,?,?)",
+                              (time.time(), sc.turn_id, sc.conversation, kind, str(detail)[:2000], sc.user_id,
+                               sc.source))
             self.conn.commit()
 
     def record_error(self, where: str, detail: str) -> None:
-        self._turn_acc["errors"] += 1
+        self._scope().acc["errors"] += 1
         self.event("error", {"where": where, "detail": detail[:500]})
 
     def record_turn(self, *, turn_id: str, conversation: str, query: str, scope: str, agents: list[str],
                     skills: list[str], tools: dict, evidence_refs: list[str], verification: dict,
                     quality_status: str, latency_s: float, web_enabled: bool, degraded: bool) -> None:
-        a = self._turn_acc
+        sc = self._scope()
+        a = sc.acc
         with self._lock:
             self.conn.execute(
-                "INSERT OR REPLACE INTO turns VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT OR REPLACE INTO turns (turn_id, ts, conversation, query_len, query_hash, query_text, scope, "
+                "agents, skills, tools, n_tool_calls, evidence_refs, n_evidence, verification, claims_checked, "
+                "claims_supported, claims_corrected, claims_unresolved, quality_status, latency_s, cost_usd, "
+                "input_tokens, output_tokens, web_enabled, n_errors, degraded, user_id, source) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (turn_id, time.time(), conversation, len(query or ""), text_hash(query),
                  query if self.log_user_text else None, scope, json.dumps(agents), json.dumps(skills),
                  json.dumps(tools), sum(tools.values()), json.dumps(evidence_refs[:60]), len(evidence_refs),
                  json.dumps(verification), verification.get("checked", 0), verification.get("supported", 0),
                  verification.get("corrected", 0), verification.get("unresolved", 0), quality_status, latency_s,
-                 a["cost"], a["in"], a["out"], int(web_enabled), a["errors"], int(degraded)))
+                 a["cost"], a["in"], a["out"], int(web_enabled), a["errors"], int(degraded), sc.user_id, sc.source))
             self.conn.commit()
 
     # ---------------------------------------------------------------- reports

@@ -42,17 +42,23 @@ class Conversation:
         return (self.turns[0].user[:60] if self.turns else "(empty)").replace("\n", " ")
 
     # ------------------------------------------------------------ persistence
+    def to_dict(self) -> dict:
+        data = asdict(self)
+        data["ledger"] = self.ledger.to_dict()
+        return data
+
     def save(self, directory: Path) -> Path:
         directory.mkdir(parents=True, exist_ok=True)
         path = directory / f"{self.id}.json"
-        data = asdict(self)
-        data["ledger"] = self.ledger.to_dict()
-        path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+        path.write_text(json.dumps(self.to_dict(), ensure_ascii=False, indent=1), encoding="utf-8")
         return path
 
     @classmethod
     def load(cls, path: Path) -> "Conversation":
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        return cls.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "Conversation":
         conv = cls(id=data["id"], created=data["created"], web_enabled=data.get("web_enabled", False),
                    assumptions=data.get("assumptions", {}), interventions=data.get("interventions", []),
                    pending_clarification=data.get("pending_clarification", False), owner=data.get("owner", "local"))

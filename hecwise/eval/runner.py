@@ -172,6 +172,9 @@ def run_eval(engine, systems=("A", "B", "C"), ids=None, limit=0, judge: bool = T
     from rich.console import Console
     from rich.table import Table
 
+    from hecwise.ops import trace
+
+    trace.ensure().source = "eval"   # RAGOps keeps evaluation traffic apart from real usage
     console = Console()
     items = load_dataset(ids, limit)
     out_dir = RESULTS / datetime.now().strftime("%Y%m%d-%H%M%S")

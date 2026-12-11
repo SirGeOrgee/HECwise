@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="HECwise">
+  <defs>
+    <linearGradient id="hw-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1B3460"/>
+      <stop offset="1" stop-color="#0A1630"/>
+    </linearGradient>
+    <linearGradient id="hw-ink" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#C9A86A"/>
+      <stop offset="1" stop-color="#EBD6A6"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#hw-bg)"/>
+  <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="15.25" fill="none" stroke="#FFFFFF" stroke-opacity=".10" stroke-width="1.5"/>
+  <!-- a "w" whose last stroke rises past the others: wisdom that is checked -->
+  <path d="M15 25 L22.5 43 L31 30 L38.5 43 L50 17" fill="none" stroke="url(#hw-ink)" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="50" cy="17" r="3.4" fill="#EBD6A6"/>
+</svg>

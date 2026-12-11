@@ -21,6 +21,7 @@ from hecwise.agents.tools import ToolContext, Toolbox, definitions
 from hecwise.agents.verifier import verify_answer
 from hecwise.agents.web import run_web_research
 from hecwise.llm.client import LLMError
+from hecwise.ops import trace
 from hecwise.ops.metrics import text_hash
 from hecwise.session import Conversation, Turn
 
@@ -62,13 +63,20 @@ class TurnResult:
         return STATUS_TEXT.get(self.quality_status, self.quality_status)
 
 
-def _session_state(conv: Conversation, web_enabled: bool) -> str:
+LANGUAGE_NAMES = {"fr": "French", "en": "English"}
+
+
+def _session_state(conv: Conversation, web_enabled: bool, preferences: dict | None = None) -> str:
     earlier = [f"{e.id}={e.short_ref()}" for e in list(conv.ledger.items.values())[-30:]]
     assumptions = "; ".join(f"{k} = {v}" for k, v in conv.assumptions.items()) or "none"
     lines = [f"date: {date.today().isoformat()}",
              f"web_access: {'on' if web_enabled else 'off'}",
              f"user_assumptions: {assumptions}",
              f"turn: {len(conv.turns) + 1}"]
+    lang = (preferences or {}).get("language")
+    if lang in LANGUAGE_NAMES:
+        lines.append(f"user_preferred_answer_language: {LANGUAGE_NAMES[lang]} (unless the user writes in another "
+                     f"language or asks otherwise)")
     if earlier:
         lines.append("evidence_ids_from_earlier_turns (citable; re-read if you need their text): " + ", ".join(earlier))
     if conv.pending_clarification:
@@ -99,14 +107,30 @@ def _needs_verification(mode: str, scope: str, verify_flag: str, det, answer: st
     return has_citations and (len(answer) >= min_chars or has_numbers)
 
 
+def _verify_reason(do_verify: bool, force: bool, scope: str, det, mode: str) -> str:
+    if force:
+        return "requested by the user"
+    if do_verify:
+        return "the answer makes cited factual or numerical claims"
+    if mode == "off":
+        return "verification disabled by configuration"
+    if scope in {"conversational", "needs_clarification", "out_of_scope", "unauthorized"}:
+        return f"not needed ({scope.replace('_', ' ')})"
+    if not det.cited:
+        return "no course sources cited"
+    return "short answer without numbers: deterministic checks are sufficient"
+
+
 def run_turn(engine, conv: Conversation, user_text: str, status=lambda m: None,
-             force_verify: bool = False) -> TurnResult:
+             force_verify: bool = False, preferences: dict | None = None) -> TurnResult:
     rt = engine.runtime
     s = rt.settings
     turn_id = uuid.uuid4().hex[:12]
     rt.metrics.begin_turn(turn_id, conv.id)
     t0 = time.time()
     web_enabled = conv.web_enabled
+    trace.emit("turn_start", turn=len(conv.turns) + 1, web_enabled=web_enabled,
+               model=s.models["orchestrator"])
 
     if conv.pending_clarification:
         conv.record_intervention("clarification_answered")
@@ -124,7 +148,7 @@ def run_turn(engine, conv: Conversation, user_text: str, status=lambda m: None,
     tools = definitions("orchestrator", web_enabled)
     messages = _history(conv, s.limits.get("history_turns", 12))
     messages.append({"role": "user", "content": [
-        {"type": "text", "text": _session_state(conv, web_enabled)},
+        {"type": "text", "text": _session_state(conv, web_enabled, preferences)},
         {"type": "text", "text": user_text}]})
     models = s.models
     loop_kwargs = dict(llm=rt.llm, model=models["orchestrator"], effort=models.get("orchestrator_effort", "medium"),
@@ -151,8 +175,7 @@ def run_turn(engine, conv: Conversation, user_text: str, status=lambda m: None,
                                    evidence_ids=[e.id for e in result.sources], ts=time.time(),
                                    verification=result.verification))
             conv.pending_clarification = result.scope == "needs_clarification"
-        if s.privacy.get("save_conversations", True):
-            conv.save(s.conversations_dir)
+        engine.persist(conv)
         return result
 
     # ------------------------------------------------------------ 1. draft
@@ -169,6 +192,7 @@ def run_turn(engine, conv: Conversation, user_text: str, status=lambda m: None,
                                  scope="out_of_scope", quality_status="no_claims"))
 
     draft, scope, verify_flag = quality.parse_meta(res.text)
+    trace.emit("scope", scope=scope, verify_flag=verify_flag, iterations=res.iterations, hit_limit=res.hit_limit)
     if not draft.strip():
         draft = "I could not produce an answer this time. Please rephrase or try again."
     if scope in {"out_of_scope", "unauthorized"}:
@@ -186,6 +210,10 @@ def run_turn(engine, conv: Conversation, user_text: str, status=lambda m: None,
     max_revisions = s.limits.get("max_revision_rounds", 1)
     do_verify = _needs_verification(vcfg.get("mode", "auto"), scope, verify_flag, det, draft,
                                     vcfg.get("min_answer_chars", 350), force_verify)
+    trace.emit("checks", stage="draft", cited=det.cited, invalid=det.invalid_citations,
+               quote_failures=len(det.quote_failures), blocking=len(det.blocking))
+    trace.emit("verify_decision", verify=do_verify, reason=_verify_reason(do_verify, force_verify, scope, det,
+                                                                          vcfg.get("mode", "auto")))
     if force_verify:
         conv.record_intervention("verification_requested")
     revised = False
@@ -203,6 +231,7 @@ def run_turn(engine, conv: Conversation, user_text: str, status=lambda m: None,
             verification["supported"] = sum(1 for c in claims if c.get("verdict") == "supported")
         if n_problems and max_revisions > 0:
             status("revising answer after verification")
+            trace.emit("revision_start", flagged=n_problems)
             messages.append({"role": "user", "content": REVISION_INSTRUCTION.format(
                 report=quality.format_report(report, det))})
             try:
@@ -214,7 +243,10 @@ def run_turn(engine, conv: Conversation, user_text: str, status=lambda m: None,
                     rt.metrics.event("answer_revised", {"flagged": n_problems})
             except LLMError as exc:
                 rt.metrics.record_error("revision", exc.kind)
+            trace.emit("revision_end", revised=revised)
             det = quality.run_checks(draft, conv.ledger, rt.store)
+            trace.emit("checks", stage="revised", cited=det.cited, invalid=det.invalid_citations,
+                       quote_failures=len(det.quote_failures), blocking=len(det.blocking))
             if revised and report is not None and max_rounds >= 2:
                 report2 = verify_answer(ctx, question=user_text, answer=draft, det_report_text=det.as_text())
                 if report2 is not None:
@@ -229,6 +261,7 @@ def run_turn(engine, conv: Conversation, user_text: str, status=lambda m: None,
     elif det.blocking:
         # no verifier for this answer, but deterministic failures still trigger one revision
         if max_revisions > 0:
+            trace.emit("revision_start", flagged=len(det.blocking), deterministic=True)
             messages.append({"role": "user", "content": REVISION_INSTRUCTION.format(
                 report=quality.format_report(None, det))})
             try:
@@ -238,6 +271,7 @@ def run_turn(engine, conv: Conversation, user_text: str, status=lambda m: None,
                     draft, revised = new_draft, True
             except LLMError as exc:
                 rt.metrics.record_error("revision", exc.kind)
+            trace.emit("revision_end", revised=revised)
             det = quality.run_checks(draft, conv.ledger, rt.store)
 
     # ------------------------------------------------------ 3. final gate
@@ -271,6 +305,9 @@ def run_turn(engine, conv: Conversation, user_text: str, status=lambda m: None,
         qstatus = "general_knowledge" if scope not in {"conversational"} else "no_claims"
     else:
         qstatus = "deterministic_only"
+    trace.emit("final_gate", status=qstatus, invalid_removed=det.invalid_citations,
+               unresolved=verification.get("unresolved", 0), corrected=verification.get("corrected", 0),
+               sources=len(cited))
     if qstatus == "partially_verified" or det.quote_failures:
         rt.metrics.event("unsupported_claims_flagged", {"n": verification["unresolved"]})
 

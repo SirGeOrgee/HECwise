@@ -35,3 +35,24 @@ The status column means: ✅ implemented and exercised (by tests and/or real run
 | 15 | Secrets, documents, indexes, logs and conversations out of Git; strengthened `.gitignore`; nothing pushed | ✅ | `.gitignore`; no commit or push was made |
 | 15 | Architecture ready for accounts, private spaces and a web UI, without enterprise infrastructure now | ✅ | `owner` field, single access-check point, facade API |
 | 16 | README, architecture, decisions, limitations, coverage | ✅ | this folder |
+
+## Web application specification
+
+| # | Requirement (web specification) | Status | Where / how |
+|---|---|---|---|
+| 1 | Complete web app reusing the existing core; CLI and web share the backend | ✅ | `hecwise/web/` wraps `engine.HECwise` (`WebEngine`); `python -m hecwise web` |
+| 2 | Premium original design: navy, neutrals and accent; light and dark; responsive; brand and tagline; no university logos; disclaimer | ✅ | `static/css/app.css` (tokens, components, breakpoints, print, forced colours, reduced motion); `img/mark.svg`; disclaimer on login and in the sidebar |
+| 3 | Chat: new, persistent, rename, search, delete; FR/EN; markdown, math, tables, code and diagrams; copy, regenerate, edit; feedback; errors and retry; stop; progress; welcome screen with suggestions | ✅ | `static/js/chat.js`, `markdown.js`; browser-tested (see the test results below) |
+| 3 | Never expose an unverified draft as verified | ✅ | the answer is delivered only after the final gate; the quality badge is computed in code |
+| 4 | Web toggle in the composer, off by default, enforced by the backend | ✅ | `service.set_web`, global `web_allowed` override; `test_global_web_switch_enforced_server_side` |
+| 5 | Workflow transparency toggle with a real execution trace, timings, statuses and expandable steps; no chain-of-thought | ✅ | `ops/trace.py` events → `static/js/trace.js`; the browser test showed 13 real steps, including a correction cycle |
+| 6 | Clickable citations, source panel, PDF / document viewer at the cited page; internal vs external distinguished; permissions respected | ✅ | `static/js/sources.js`; `/api/documents/{id}/file` (eligible PDFs only); `test_document_permissions` |
+| 7 | Prompt Library: 10 categories, editable templates, tooltips, onboarding | ✅ | `config/prompt_library.yaml`, `pages.js` (LibraryPage), 5-step onboarding |
+| 8 | Knowledge base. Students: catalogue, search, filters, metadata, previews. Admins: ingestion status, reindex, eligibility, errors, statistics, health. Optional knowledge map on real data | ✅ | KnowledgePage (catalogue and map from manifest metadata), KbAdminPage, `service.kb_admin_view` |
+| 9 | Skills page: cards, examples launch a conversation; automatic selection preserved | ✅ | `config/skill_cards.yaml`, SkillsPage; the orchestrator still selects skills itself |
+| 10 | Real authentication, persistent user DB, student and admin roles enforced by the backend, demo accounts via an init procedure, no hardcoded passwords, secure hashing, sessions, isolation | ✅ | `appdb.py`, `passwords.py` (scrypt), `python -m hecwise users init`; `test_web.py` (auth, rate limit, CSRF, roles, isolation) |
+| 11 | Admin RAGOps dashboard on real data only: usage, models, agents, skills, tools, retrieval, verification, refusals, web, tokens, cost, latency, errors, KB health, evaluations; filters, ranges, drill-down; real usage vs tests vs evaluations; empty states; students see their own statistics | ◐ | `web/ragops.py`, `admin.js`, Settings → My usage. Limitation: SDK-internal retries are not observable |
+| 12 | HTTP backend for all functions, SSE, persistent DB, reuse of existing DBs with migration, server-side enforcement, credentials server-side | ✅ | `server.py` (44 API routes plus static), `metrics._migrate` / `_backfill_sources` |
+| 13 | Security review | ✅ | CSP without `unsafe-eval` (confirmed in the browser: Playwright's string-eval was blocked), CSRF, cookie flags, path confinement, upload magic bytes and attestation, rate limiting, audit log, no secrets sent to the browser |
+| 14 | Browser testing within a reasonable budget | ✅ | Playwright and Edge against the live server with real APIs: 29/29 checks, $0.54 of API usage (RAGOps, source = test) |
+| 15 | Deliverables: startup, URL, login init, README and architecture docs, tests, limitations | ✅ | README "Web application", ARCHITECTURE.md, DESIGN_DECISIONS.md §13–14 and limitations |

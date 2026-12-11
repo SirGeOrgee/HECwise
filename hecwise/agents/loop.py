@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 from hecwise.llm.client import text_of
+from hecwise.ops import trace
 
 PARALLEL_SLOW = {"delegate_research", "web_research"}
 
@@ -31,6 +32,7 @@ def run_tool_loop(*, llm, model: str, effort: str, agent: str, system, messages:
     iterations = 0
     pause_resumes = 0
     while True:
+        trace.check_cancel()
         resp = llm.create(model=model, agent=agent, system=system, messages=messages, tools=tools,
                           effort=effort, max_tokens=max_tokens)
         messages.append({"role": "assistant", "content": resp.content})
@@ -58,7 +60,8 @@ def run_tool_loop(*, llm, model: str, effort: str, agent: str, system, messages:
         slow = sum(1 for c in calls if c.name in PARALLEL_SLOW)
         if len(calls) > 1 and slow:
             with ThreadPoolExecutor(max_workers=min(4, len(calls))) as pool:
-                outcomes = list(pool.map(execute, enumerate(calls)))
+                futures = [trace.submit_in_context(pool, execute, x) for x in enumerate(calls)]
+                outcomes = [f.result() for f in futures]
         else:
             outcomes = [execute(x) for x in enumerate(calls)]
         for i, (out, is_err, payload) in outcomes:
