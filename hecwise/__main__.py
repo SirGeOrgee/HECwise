@@ -24,6 +24,8 @@ def main(argv=None):
     pw = sub.add_parser("web", help="start the web application (local)")
     pw.add_argument("--host", default="127.0.0.1", help="bind address (default: localhost only)")
     pw.add_argument("--port", type=int, default=8000)
+    pw.add_argument("--public-url", help="public address of the site, e.g. https://hecwise.example.org, used in "
+                                         "link previews, canonical URL and sitemap (default: HECWISE_PUBLIC_URL)")
     pu = sub.add_parser("users", help="web accounts: init demo accounts, list, create, reset passwords")
     pu.add_argument("action", choices=["init", "list", "create", "reset-password"])
     pu.add_argument("username", nargs="?")
@@ -36,7 +38,7 @@ def main(argv=None):
 
     _setup_console()
     if args.cmd == "web":
-        return run_web(args.host, args.port)
+        return run_web(args.host, args.port, args.public_url)
     if args.cmd == "users":
         return manage_users(args, console)
     if args.cmd in (None, "chat"):
@@ -85,15 +87,32 @@ def main(argv=None):
                  ids=[i for i in args.ids.split(",") if i], limit=args.limit, judge=not args.no_judge)
 
 
-def run_web(host: str, port: int):
+def run_web(host: str, port: int, public_url: str | None = None):
     import uvicorn
 
-    from hecwise.web.server import create_app
+    from hecwise.config import load_env, load_settings
+    from hecwise.web.appdb import AppDB
+    from hecwise.web.bootstrap import bootstrap_accounts
+    from hecwise.web.server import create_app, resolve_public_url
 
+    load_env()
+    try:
+        public_url = resolve_public_url(public_url)
+    except ValueError as exc:
+        print(f"ERROR: {exc}")
+        return 2
+    # first start: create the initial accounts from HECWISE_INIT_*_PASSWORD (no manual `users init`)
+    for note in bootstrap_accounts(AppDB(load_settings().data_dir / "app.sqlite")):
+        print(f"Accounts: {note}")
     if host not in ("127.0.0.1", "localhost", "::1"):
         print(f"WARNING: binding to {host} exposes HECwise on your network. Use only in a controlled setting.")
+        if not public_url:
+            print("NOTE: no public URL set (HECWISE_PUBLIC_URL or --public-url): link previews and the sitemap "
+                  "will have no absolute URLs.")
     print(f"HECwise web application: http://{'127.0.0.1' if host in ('0.0.0.0', '::') else host}:{port}")
-    uvicorn.run(create_app(), host=host, port=port, log_level="warning", access_log=False)
+    if public_url:
+        print(f"Public URL: {public_url}")
+    uvicorn.run(create_app(public_url=public_url), host=host, port=port, log_level="warning", access_log=False)
 
 
 def manage_users(args, console):
@@ -112,9 +131,9 @@ def manage_users(args, console):
                           f"conversations={u['n_conversations']}")
         return
     if args.action == "init":
-        specs = [("admin", "admin", "Administrator", "HECWISE_INIT_ADMIN_PASSWORD"),
-                 ("student", "student", "Demo Student", "HECWISE_INIT_STUDENT_PASSWORD")]
-        for username, role, display, env in specs:
+        from hecwise.web.bootstrap import INITIAL_ACCOUNTS
+
+        for username, role, display, env in INITIAL_ACCOUNTS:
             if db.get_user_by_username(username):
                 console.print(f"[dim]{username}: already exists (unchanged)[/]")
                 continue

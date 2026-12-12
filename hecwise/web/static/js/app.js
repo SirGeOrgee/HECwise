@@ -45,7 +45,6 @@ function Login() {
           <input id="p" class="input" type="password" autocomplete="current-password" value=${p} onInput=${e => setP(e.target.value)} required /></div>
         ${err && html`<p class="error-text" role="alert">${err}</p>`}
         <button class="btn primary" disabled=${busy}>${busy ? html`<span class="spinner"></span>` : "Sign in"}</button>
-        <div class="note"><b>Accounts</b> are created by an administrator. First run: <code>python -m hecwise users init</code> creates a student and an administrator account.</div>
       </form>
     </section>
   </div>`;

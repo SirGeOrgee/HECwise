@@ -16,6 +16,7 @@ import re
 import time
 from collections import defaultdict, deque
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
@@ -127,8 +128,12 @@ class SettingBody(BaseModel):
 
 
 # ------------------------------------------------------------- app factory
-def create_app(data_dir: Path | None = None, runtime=None, appdb: AppDB | None = None) -> FastAPI:
-    settings = runtime.settings if runtime else load_settings(data_dir=data_dir)
+def create_app(data_dir: Path | None = None, runtime=None, appdb: AppDB | None = None,
+               public_url: str | None = None) -> FastAPI:
+    settings = runtime.settings if runtime else load_settings(data_dir=data_dir)   # also loads .env
+    origin = resolve_public_url(public_url)
+    site_url = origin
+    twin_host = www_twin(site_url)   # hecwise.ch <-> www.hecwise.ch: redirected to the public URL
     rt = runtime or build_runtime(settings)
     db = appdb or AppDB(rt.settings.data_dir / "app.sqlite")
     engine = WebEngine(db, runtime=rt)
@@ -143,6 +148,12 @@ def create_app(data_dir: Path | None = None, runtime=None, appdb: AppDB | None =
     # ------------------------------------------------------- middleware
     @app.middleware("http")
     async def security(request: Request, call_next):
+        if twin_host and request.headers.get("host", "").split(":")[0].lower() == twin_host:
+            # one canonical address: the bare domain (or www, whichever is not the public URL)
+            # redirects there, path and query kept. 308 keeps the method and body of a POST.
+            target = site_url + request.url.path + (f"?{request.url.query}" if request.url.query else "")
+            return Response(status_code=301 if request.method in ("GET", "HEAD") else 308,
+                            headers={"Location": target, "Cache-Control": "no-store"})
         if request.url.path.startswith("/api/") and request.method not in ("GET", "HEAD", "OPTIONS"):
             # CSRF: a custom header cannot be sent cross-site without a CORS preflight (none is allowed),
             # and the session cookie is SameSite=Strict. Origin, when present, must match.
@@ -165,6 +176,7 @@ def create_app(data_dir: Path | None = None, runtime=None, appdb: AppDB | None =
         h.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
         if request.url.path.startswith("/api/"):
             h.setdefault("Cache-Control", "no-store")
+            h.setdefault("X-Robots-Tag", "noindex, nofollow")   # private data: never indexed, even if linked
         elif request.url.path.startswith(("/static/js/", "/static/css/", "/static/img/")):
             # app code must never be mixed across versions (a stale module breaks newer ones):
             # always revalidate; unchanged files cost a 304
@@ -711,12 +723,61 @@ def create_app(data_dir: Path | None = None, runtime=None, appdb: AppDB | None =
     # --------------------------------------------------------------- static
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
-    @app.get("/", response_class=HTMLResponse)
+    @app.api_route("/", methods=["GET", "HEAD"], response_class=HTMLResponse)
     def index():
-        return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
+        # canonical / Open Graph URLs must be absolute: the page carries the configured public URL
+        page = (STATIC / "index.html").read_text(encoding="utf-8").replace("__ORIGIN__", origin)
+        return HTMLResponse(page, headers={"Cache-Control": "no-cache"})
 
-    @app.get("/favicon.svg")
-    def favicon():
-        return FileResponse(STATIC / "img" / "mark.svg", media_type="image/svg+xml")
+    @app.api_route("/robots.txt", methods=["GET", "HEAD"])
+    def robots():
+        body = ("# HECwise: only the public entry page is meant to be crawled; everything else needs an account.\n"
+                "User-agent: *\nAllow: /$\nDisallow: /api/\n"
+                + (f"\nSitemap: {origin}/sitemap.xml\n" if origin else ""))
+        return Response(body, media_type="text/plain", headers=PUBLIC_CACHE)
+
+    @app.api_route("/sitemap.xml", methods=["GET", "HEAD"])
+    def sitemap():   # sitemap URLs must be absolute: without a public URL, list nothing rather than a bad URL
+        body = ('<?xml version="1.0" encoding="UTF-8"?>\n'
+                '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+                + (f"  <url><loc>{origin}/</loc></url>\n" if origin else "") + "</urlset>\n")
+        return Response(body, media_type="application/xml", headers=PUBLIC_CACHE)
+
+    def root_file(path: str, file: Path, media_type: str) -> None:
+        app.add_api_route(path, lambda: FileResponse(file, media_type=media_type, headers=PUBLIC_CACHE),
+                          methods=["GET", "HEAD"], include_in_schema=False)
+
+    img = STATIC / "img"
+    root_file("/favicon.svg", img / "mark.svg", "image/svg+xml")
+    root_file("/favicon.ico", img / "favicon.ico", "image/x-icon")
+    root_file("/apple-touch-icon.png", img / "apple-touch-icon.png", "image/png")
+    root_file("/apple-touch-icon-precomposed.png", img / "apple-touch-icon.png", "image/png")
+    root_file("/site.webmanifest", STATIC / "site.webmanifest", "application/manifest+json")
 
     return app
+
+
+# -------------------------------------------------------- public metadata
+PUBLIC_CACHE = {"Cache-Control": "public, max-age=86400"}
+PUBLIC_URL_RX = re.compile(r"^https?://[A-Za-z0-9.\-]+(:\d{1,5})?(/[A-Za-z0-9._~\-/]*)?$")
+
+
+def www_twin(public_url: str) -> str:
+    """The other spelling of the public URL's host (www.x <-> x), or "" when there is none.
+    Only that exact name is redirected: any other Host (127.0.0.1 for the container health
+    check, an IP, a test client) is served normally."""
+    host = urlsplit(public_url).hostname or ""
+    if not host or re.fullmatch(r"[\d.]+|localhost", host):
+        return ""
+    return host[4:] if host.startswith("www.") else f"www.{host}"
+
+
+def resolve_public_url(public_url: str | None = None) -> str:
+    """The site's public base URL, without a trailing slash, for the canonical, Open Graph,
+    JSON-LD and sitemap links. It is only ever what the operator configured (the argument, else
+    HECWISE_PUBLIC_URL); it is never taken from the request, whose Host header the client controls.
+    Unset gives "": the links become relative and robots.txt / sitemap.xml list no URL."""
+    url = (public_url or os.environ.get("HECWISE_PUBLIC_URL") or "").strip().rstrip("/")
+    if url and not PUBLIC_URL_RX.match(url):
+        raise ValueError(f"HECWISE_PUBLIC_URL must look like https://hecwise.example.org (got {url!r}).")
+    return url

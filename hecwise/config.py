@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import os
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -34,6 +35,10 @@ def load_env() -> None:
             if "=" in line and not line.lstrip().startswith("#"):
                 k, v = line.split("=", 1)
                 os.environ.setdefault(k.strip(), v.strip())
+    # The C library reads TZ once at startup: re-read it so a TZ set in .env (e.g. in the Docker
+    # volume) takes effect. The students' daily quotas reset at local midnight.
+    if hasattr(time, "tzset"):
+        time.tzset()
 
 
 def _coerce(value: str, like: Any) -> Any:

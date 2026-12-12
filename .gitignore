@@ -230,6 +230,9 @@ knowledge_base/
 reference_materials/
 data/
 outputs/
+# nix build output
+result
+result-*
 eval/results/
 *.sqlite
 *.sqlite3

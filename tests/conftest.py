@@ -35,6 +35,15 @@ class FakeEmbedder:
         return out
 
 
+@pytest.fixture(autouse=True)
+def _no_deployment_env(monkeypatch):
+    """A developer's .env may hold production web settings (HTTPS-only cookies, a public URL).
+    The tests talk plain HTTP to http://testserver, so pin them; .env never overrides a variable
+    that is already set."""
+    monkeypatch.setenv("HECWISE_COOKIE_SECURE", "0")
+    monkeypatch.setenv("HECWISE_PUBLIC_URL", "")
+
+
 @pytest.fixture
 def settings(tmp_path):
     s = load_settings(data_dir=tmp_path / "data")

@@ -39,37 +39,77 @@ scope: in_scope · agents: orchestrator+verifier · tools: search_knowledge_base
 - **RAGOps metrics** (`/stats`), recorded from real runs: tokens, estimated cost, latency, agents, skills, tools, documents cited, verification outcomes, refusals, errors and human interventions.
 - **Evaluation framework** comparing three systems: (A) the LLM alone, (B) the LLM with basic RAG, (C) full HECwise.
 
-## Installation (Windows, macOS, Linux)
+## Getting started
 
-Requirements: Python 3.11 or later (tested with 3.13), and an Anthropic and an OpenAI API key.
+You need an **Anthropic API key** (the agents) and an **OpenAI API key** (embeddings only), plus the course PDFs, which are not in the repository.
+
+### 1. Install
+
+**Option A: pip** (Windows, macOS, Linux). Requires Python 3.11 or later (tested with 3.13 and 3.14).
 
 ```bash
-git clone <repo> HECwise && cd HECwise
+git clone https://github.com/SirGeOrgee/HECwise.git
+cd HECwise
 python -m venv .venv
-# Windows:  .venv\Scripts\activate        macOS/Linux:  source .venv/bin/activate
+# Windows:      .venv\Scripts\activate
+# macOS/Linux:  source .venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env        # then put ANTHROPIC_API_KEY and OPENAI_API_KEY in .env
 ```
 
-Put the course PDFs in `knowledge_base/<collection>/` (that folder is git-ignored and never committed). Each document must be registered in [config/documents.yaml](config/documents.yaml); see "Document eligibility" below.
+**Option B: Nix** (Linux, macOS; Windows through WSL), with flakes enabled. [flake.nix](flake.nix) describes the whole environment, and `flake.lock` pins it: Python 3.14 and every library at exact versions, including the Anthropic SDK release HECwise needs.
 
 ```bash
-python -m hecwise ingest      # index the eligible documents (incremental; about $0.04 for the current corpus)
-python -m hecwise             # start the assistant
+git clone https://github.com/SirGeOrgee/HECwise.git
+cd HECwise
+nix develop     # enter the project environment (the first run downloads and builds it)
 ```
+
+Every command below runs inside the activated virtual environment (A) or the `nix develop` shell (B). With Nix you can also run a single command without entering the shell, e.g. `nix develop -c pytest -q`.
+
+### 2. Settings and API keys
+
+```bash
+cp .env.example .env        # Windows: copy .env.example .env
+```
+
+In `.env`, fill in:
+- `ANTHROPIC_API_KEY` and `OPENAI_API_KEY`
+- for the web application: `HECWISE_INIT_ADMIN_PASSWORD` and `HECWISE_INIT_STUDENT_PASSWORD`. These are the passwords of the `admin` and `student` accounts created at its first start. They need at least 10 characters, and must not contain the user name.
+
+[.env.example](.env.example) documents every other option. All are optional.
+
+### 3. Course documents
+
+Copy the course PDFs into `knowledge_base/`, under the folder and file name given by each document's `path` in [config/documents.yaml](config/documents.yaml). For example: `knowledge_base/course_materials/01 Introduction to AI 2026 FR.pdf`. The folder is git-ignored and never committed. Two commands check the result:
+
+```bash
+python -m hecwise kb scan       # files in knowledge_base/ that the manifest does not know (e.g. a misspelled name)
+python -m hecwise kb policy     # the eligibility decision for every registered document
+```
+
+Do not copy the restricted Harvard case (`MAINCASE.pdf`); see "Document eligibility" below.
+
+### 4. Index and run
+
+```bash
+python -m hecwise ingest        # index the eligible documents (incremental; about $0.04 for the whole corpus)
+python -m hecwise               # command-line assistant
+python -m hecwise web           # web application on http://127.0.0.1:8000, log in as admin or student
+```
+
+To run the offline tests (no API cost): `pytest -q`.
 
 ## Web application
 
 ```bash
-python -m hecwise users init     # once: creates the demo accounts "admin" and "student"
 python -m hecwise web            # serves http://127.0.0.1:8000 (local only by default)
 ```
 
-`users init` creates two accounts:
-- **admin** (administrator)
-- **student** (student)
+On the first start (an empty account database), the server creates two accounts:
+- **admin** (administrator), with the password in `HECWISE_INIT_ADMIN_PASSWORD`
+- **student** (student), with the password in `HECWISE_INIT_STUDENT_PASSWORD`
 
-Passwords are never hardcoded. Each password is taken from `HECWISE_INIT_ADMIN_PASSWORD` or `HECWISE_INIT_STUDENT_PASSWORD` if that variable is set (it is then not displayed). Otherwise the command generates a strong random password and shows it once.
+Set both in `.env` beforehand. An account whose variable is empty is not created, and a password the policy refuses is reported in the server log. Passwords are never hardcoded, generated or logged. Once any account exists, the variables are ignored, so a deleted account does not come back at the next restart. Alternatively, `python -m hecwise users init` creates the missing accounts from the command line. When a variable is empty, it generates a random password and shows it once.
 
 More account commands:
 
@@ -80,6 +120,8 @@ python -m hecwise users reset-password <name>
 ```
 
 The server binds to `127.0.0.1` and warns if you pass another `--host`. Do not expose it on a network without HTTPS and a review. Set `HECWISE_COOKIE_SECURE=1` behind HTTPS.
+
+The server also publishes the usual public site files: `robots.txt` (only the entry page may be crawled, `/api/` is disallowed and also sent with `X-Robots-Tag: noindex`), `sitemap.xml`, `favicon.ico` and `favicon.svg`, `apple-touch-icon.png`, a `site.webmanifest` (installable app), plus Open Graph, Twitter card and schema.org tags for link previews. Canonical and preview URLs must be absolute, so they use the public address you give: `HECWISE_PUBLIC_URL=https://hecwise.example.org` in `.env`, or `python -m hecwise web --public-url https://hecwise.example.org` (the flag wins). The server never takes the address from the incoming request, and it refuses to start if the value is not a plain http(s) URL. Without it (local use) the links stay relative and `robots.txt` / `sitemap.xml` list no URL. The PNG/ICO icons and the preview card are generated from the mark by `python scripts/make_web_icons.py`.
 
 **Students:**
 - **Chat.** Conversations are persistent, searchable, renameable and deletable. Answers render markdown, math (KaTeX), tables, code and Mermaid diagrams. From an answer you can copy, regenerate, edit-and-rerun, rate it, or stop it while it runs.
@@ -109,12 +151,62 @@ The server binds to `127.0.0.1` and warns if you pass another `--host`. Do not e
 
 Answers appear only after the quality gate. Progress is streamed live (Server-Sent Events), but a draft is never shown as if it were verified.
 
+## Deployment (Docker, behind a reverse proxy)
+
+The image is built from the flake (no Dockerfile): the same pinned environment as `nix develop`, plus the repository's git-tracked files in `/app`. Files that git ignores (`.env`, `data/`, `knowledge_base/`) are never included. The image targets generic x86_64 (no CPU-specific instructions), so a newer build machine (e.g. x86-64-v4) can build for an older server (e.g. v3).
+
+It runs as one service next to an nginx container that terminates TLS, on a shared Docker network (`public_net`). No port is published: nginx reaches the app as `http://hecwise:8000`. The compose file and the nginx site are kept on the server, not in the repo. The service needs only the image, `pull_policy: never`, the volume `${DATA_PATH}/hecwise:/data` and the network.
+
+Build locally and stream the image over SSH. The server needs neither Nix nor the repository, and keeps nothing but the loaded image:
+
+```bash
+ssh server docker load < "$(nix build .#docker --no-link --print-out-paths)"   # image hecwise:latest (~830 MB)
+nix store gc                                        # optional: drop the local image tarball
+```
+
+Everything that belongs to the deployment lives in one volume, `${DATA_PATH}/hecwise` → `/data`, owned by uid 1000 / gid 100 (the user the container runs as):
+
+| In the volume | Content |
+|---|---|
+| `.env` | settings and API keys, mode 600; created from [.env.example](.env.example) on first start |
+| `documents.yaml` | eligibility manifest, created from `config/documents.yaml` on first start, then edited by the admin page |
+| `knowledge_base/` | course PDFs, same layout as in the repo (`<collection>/<file>.pdf`); never put `MAINCASE.pdf` here |
+| `data/` | accounts, conversations, search index, attachments, RAGOps metrics |
+| `outputs/`, `eval-results/` | saved artifacts, evaluation results |
+
+First start, on the server:
+
+```bash
+mkdir -p ${DATA_PATH}/hecwise                       # owned by 1000:100
+docker compose up -d hecwise                        # creates the layout and .env
+# edit ${DATA_PATH}/hecwise/.env and copy the PDFs into ${DATA_PATH}/hecwise/knowledge_base/
+docker restart hecwise
+docker exec hecwise python -m hecwise ingest
+```
+
+In `.env`, set the two API keys, plus:
+- `HECWISE_PUBLIC_URL=https://www.hecwise.ch`: requests for the bare `hecwise.ch` are redirected there (301; 308 for POSTs), so nginx must send both names to the app, with a certificate that covers both
+- `HECWISE_COOKIE_SECURE=1`
+- `FORWARDED_ALLOW_IPS=*`: safe because only containers on `public_net` can reach the app
+- `TZ=Europe/Zurich`
+- the two `HECWISE_INIT_*_PASSWORD`s. The accounts are created from them at the first start; the passwords must not contain the user name (`admin`, `student`). Remove them once you have logged in.
+
+After any change to `.env`, run `docker restart hecwise`.
+
+The nginx site has four requirements:
+- forward `Host` exactly as the browser sent it (`$http_host`); otherwise the CSRF check refuses every POST, login included
+- overwrite `X-Forwarded-For` with `$remote_addr`
+- allow 41 MB request bodies
+- resolve `hecwise` at request time, so nginx still starts while the app is down
+
+The server is a single process (runs and login rate limits live in memory): do not scale it to several replicas.
+
 ## Commands
 
 | CLI | |
 |---|---|
 | `python -m hecwise` | interactive assistant |
-| `python -m hecwise web [--host 127.0.0.1] [--port 8000]` | web application |
+| `python -m hecwise web [--host 127.0.0.1] [--port 8000] [--public-url URL]` | web application |
 | `python -m hecwise users init / list / create / reset-password` | web accounts |
 | `python -m hecwise ingest [--force] [--no-vision]` | index the eligible documents incrementally (unchanged files are skipped) |
 | `python -m hecwise kb status / scan / policy` | indexed documents / unregistered files / eligibility decision for every document |
@@ -142,7 +234,7 @@ How to read the answer footer:
   - *Partially verified*: some claims could not be confirmed and are listed in a caveat.
   - *Deterministic only*: only the code checks ran (citations and quotations).
   - *General knowledge*: no course source was cited.
-- **Citations:** `E#` is an internal course source, `W#` an external web source, `C#` a deterministic calculation.
+- **Citations:** `E#` is an internal course source, `A#` one of your attachments, `W#` an external web source, `C#` a deterministic calculation.
 
 ## Document eligibility (confidentiality)
 
@@ -164,7 +256,7 @@ The current decisions:
 ## Tests
 
 ```bash
-pytest -q                                   # 78 offline tests (deterministic, mocked LLM, web API), about 15 s, no API cost
+pytest -q                                   # 81 offline tests (deterministic, mocked LLM, web API), about 15 s, no API cost
 HECWISE_E2E=1 pytest tests/test_e2e.py -v   # 6 real end-to-end API tests (about $1)
 ```
 
@@ -176,6 +268,8 @@ HECWISE_E2E=1 pytest tests/test_e2e.py -v   # 6 real end-to-end API tests (about
 - the server-side web switch
 - upload attestation
 - safe manifest editing
+- the public site files (robots.txt, sitemap, icons, manifest), the configured public URL and the `hecwise.ch` → `www.hecwise.ch` redirect
+- creation of the initial accounts at the first start
 
 `tests/test_attachments.py` covers validation (magic bytes, refused types, zip bombs, macros), extraction of every format, the restricted-hash block, privacy notice and isolation, the per-conversation limit, `A#` citations, image blocks, follow-up reads with `read_attachment`, deletion scrubbing and the private web-query filter.
 
@@ -198,7 +292,8 @@ hecwise/
   llm/client.py        Anthropic wrapper: caching, fallbacks, usage/cost accounting, error handling
   cli/app.py           rich/prompt_toolkit CLI
   web/                 FastAPI app: server.py (HTTP + SSE + security), service.py (runs, quotas, KB admin),
-                       appdb.py (users, sessions, conversations), ragops.py (dashboard queries),
+                       appdb.py (users, sessions, conversations), bootstrap.py (first-start accounts),
+                       ragops.py (dashboard queries),
                        static/ (no-build Preact SPA, vendored libraries, fonts, CSS design system)
   ops/trace.py         per-turn execution scope: structured events, cancellation, traffic source
   eval/runner.py       A/B/C evaluation + LLM judge
@@ -206,6 +301,9 @@ config/                settings.yaml (models, limits, pricing), documents.yaml (
                        prompt_library.yaml, skill_cards.yaml (web content)
 eval/dataset.jsonl     37 evaluation items with reference answers and expected sources
 docs/                  architecture, design decisions, evaluation, requirements coverage
+scripts/               make_web_icons.py (browser icons and link-preview card from the logo)
+flake.nix, flake.lock  the pinned environment (`nix develop`) and the Docker image (`nix build .#docker`)
+requirements.txt       the same libraries for pip (minimum versions)
 ```
 
 Data that never goes to Git: `.env`, `knowledge_base/`, `reference_materials/`, `data/` (index, RAGOps database, web accounts and conversations in `app.sqlite`, private attachments in `data/attachments/`), `outputs/` and `eval/results/`.

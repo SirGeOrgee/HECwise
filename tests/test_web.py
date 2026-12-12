@@ -101,6 +101,46 @@ def test_security_headers(web):
     assert client(app).get("/api/auth/session").headers["cache-control"] == "no-store"
 
 
+def test_public_metadata_files(web, monkeypatch):
+    from hecwise.web.server import create_app, resolve_public_url
+
+    app, db = web
+    runtime = app.state.service.engine.runtime
+    monkeypatch.delenv("HECWISE_PUBLIC_URL", raising=False)   # a developer's .env may set it
+    c = client(create_app(runtime=runtime, appdb=db))
+    # no public URL configured: links stay relative, robots/sitemap list no URL
+    page = c.get("/").text
+    assert '<link rel="canonical" href="/">' in page and "__ORIGIN__" not in page
+    robots = c.get("/robots.txt")
+    assert robots.headers["content-type"].startswith("text/plain")
+    assert "Disallow: /api/" in robots.text and "Sitemap" not in robots.text
+    assert "<loc>" not in c.get("/sitemap.xml").text
+    # the Host header is never used, even when forged
+    assert "evil" not in c.get("/", headers={"host": "evil.example"}).text
+    manifest = c.get("/site.webmanifest")
+    assert manifest.headers["content-type"].startswith("application/manifest+json")
+    for icon in manifest.json()["icons"]:
+        assert c.get(icon["src"]).status_code == 200
+    for path, ctype in [("/favicon.ico", "image/x-icon"), ("/favicon.svg", "image/svg+xml"),
+                        ("/apple-touch-icon.png", "image/png"), ("/static/img/og-image.png", "image/png")]:
+        r = c.get(path)
+        assert r.status_code == 200 and r.headers["content-type"].startswith(ctype), path
+    assert c.head("/robots.txt").status_code == 200
+    assert c.get("/api/auth/session").headers["x-robots-tag"] == "noindex, nofollow"
+
+    # the operator's public URL (argument, else HECWISE_PUBLIC_URL) makes every link absolute
+    c = client(create_app(runtime=runtime, appdb=db, public_url="https://hecwise.example.org/"))
+    page = c.get("/").text
+    assert '<link rel="canonical" href="https://hecwise.example.org/">' in page
+    assert 'content="https://hecwise.example.org/static/img/og-image.png"' in page
+    assert "Sitemap: https://hecwise.example.org/sitemap.xml" in c.get("/robots.txt").text
+    assert "<loc>https://hecwise.example.org/</loc>" in c.get("/sitemap.xml").text
+    monkeypatch.setenv("HECWISE_PUBLIC_URL", "http://localhost:8000")
+    assert resolve_public_url() == "http://localhost:8000"
+    for bad in ("hecwise.example.org", 'https://x.org/"><script>', "javascript:alert(1)"):
+        with pytest.raises(ValueError):
+            resolve_public_url(bad)
+
 # ------------------------------------------------------------------ roles & isolation
 def test_admin_endpoints_require_admin(web):
     app, _ = web
@@ -222,3 +262,44 @@ def test_manifest_edit_refuses_restricted_and_round_trips(tmp_path):
     m = set_ingest("davenport-alavi-2023", True, path=path)
     assert m.get("davenport-alavi-2023").ingest is True
     assert m.get("hbs-maincase").ingest is False
+
+
+def test_bare_domain_redirects_to_www_public_url(web):
+    from hecwise.web.server import create_app, www_twin
+
+    app, db = web
+    runtime = app.state.service.engine.runtime
+    c = TestClient(create_app(runtime=runtime, appdb=db, public_url="https://www.hecwise.example"),
+                   follow_redirects=False)
+    r = c.get("/api/documents?collection=x", headers={"host": "hecwise.example"})
+    assert r.status_code == 301 and r.headers["location"] == "https://www.hecwise.example/api/documents?collection=x"
+    r = c.post("/api/auth/login", json={}, headers={"host": "hecwise.example", **H})
+    assert r.status_code == 308   # a POST keeps its method and body
+    # the canonical host, the container health check and other hosts are served normally
+    assert c.get("/robots.txt", headers={"host": "www.hecwise.example"}).status_code == 200
+    assert c.get("/robots.txt", headers={"host": "127.0.0.1:8000"}).status_code == 200
+    assert c.get("/robots.txt", headers={"host": "other.example"}).status_code == 200
+    # and the other way round when the public URL is the bare domain
+    c = TestClient(create_app(runtime=runtime, appdb=db, public_url="https://hecwise.example"), follow_redirects=False)
+    assert c.get("/", headers={"host": "www.hecwise.example"}).headers["location"] == "https://hecwise.example/"
+    # nothing to redirect without a public URL, or for an IP / localhost
+    assert www_twin("") == www_twin("http://127.0.0.1:8000") == www_twin("http://localhost:8000") == ""
+
+
+def test_initial_accounts_created_on_first_start_only(tmp_path):
+    from hecwise.web.bootstrap import bootstrap_accounts
+
+    db = AppDB(tmp_path / "app.sqlite")
+    env = {"HECWISE_INIT_ADMIN_PASSWORD": "Root-Passphrase-42", "HECWISE_INIT_STUDENT_PASSWORD": ""}
+    notes = bootstrap_accounts(db, env)
+    assert [u["username"] for u in db.list_users()] == ["admin"]
+    assert db.authenticate("admin", "Root-Passphrase-42")["role"] == "admin"
+    assert any("student: not created" in n for n in notes)
+    assert not any("Root-Passphrase-42" in n for n in notes)        # never logs a password
+    # accounts exist: nothing is created or changed any more, even with new variables
+    env["HECWISE_INIT_STUDENT_PASSWORD"] = "Learner-Passphrase-42"
+    assert bootstrap_accounts(db, env) == [] and len(db.list_users()) == 1
+    # a password the policy refuses is reported, not created
+    db2 = AppDB(tmp_path / "app2.sqlite")
+    notes = bootstrap_accounts(db2, {"HECWISE_INIT_ADMIN_PASSWORD": "admin-is-my-password"})
+    assert db2.list_users() == [] and "refused" in notes[0]

@@ -9,6 +9,8 @@ export function applyTheme(pref) {
   document.documentElement.dataset.theme = dark ? "dark" : "light";
   document.getElementById("hljs-light").disabled = dark;
   document.getElementById("hljs-dark").disabled = !dark;
+  // browser toolbar colour follows the chosen theme, not only the OS setting
+  document.querySelectorAll('meta[name="theme-color"]').forEach((m) => { m.content = dark ? "#0a1222" : "#f5f3ee"; });
 }
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => applyTheme(localStorage.getItem("hw-theme")));
 
