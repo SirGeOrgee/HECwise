@@ -104,27 +104,218 @@ export async function enhance(el) {
       pre.appendChild(b);
     }
   });
-  const boxes = el.querySelectorAll(".mermaid-box[data-src]");
+  const boxes = [...el.querySelectorAll(".mermaid-box[data-src]")];
   if (!boxes.length) return;
-  try {
-    const mermaid = await loadMermaid();
-    const dark = document.documentElement.dataset.theme === "dark";
-    mermaid.initialize({ startOnLoad: false, securityLevel: "strict", theme: dark ? "dark" : "neutral",
-      fontFamily: "Inter, system-ui, sans-serif", flowchart: { curve: "basis", htmlLabels: false } });
+  boxes.forEach(box => { mermaidSources.set(box, box.dataset.src); delete box.dataset.src; });
+  await renderBoxes(boxes);
+}
+
+// ------------------------------------------------------------------ Mermaid diagrams
+// Rendering stays strict: securityLevel "strict", text labels only (no HTML in SVG) and the
+// produced SVG is sanitized by DOMPurify before it reaches the page. Colours come from the
+// HECwise theme; diagrams are re-rendered when the user switches between light and dark.
+const mermaidSources = new WeakMap();   // box -> Mermaid source
+const DISPLAY_SCALE = 0.85;             // diagrams keep a readable size; wide ones scroll
+let renderQueue = Promise.resolve();
+
+function cssVar(name, fallback) {
+  const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  return /^#[0-9a-f]{3,8}$/i.test(v) ? v : fallback;
+}
+
+function mermaidConfig() {
+  const dark = document.documentElement.dataset.theme === "dark";
+  const surface = cssVar("--surface", dark ? "#101b30" : "#ffffff");
+  const ink = cssVar("--ink", dark ? "#e7ecf4" : "#142039");
+  return {
+    // htmlLabels must be false at the root: this Mermaid version ignores the flowchart-level flag
+    // and would emit <foreignObject> labels, which DOMPurify strips (blank nodes).
+    startOnLoad: false, securityLevel: "strict", theme: "base", darkMode: dark, htmlLabels: false,
+    fontFamily: "Inter, system-ui, 'Segoe UI', sans-serif", fontSize: 15,
+    flowchart: { curve: "basis", htmlLabels: false, padding: 12, nodeSpacing: 40, rankSpacing: 46 },
+    themeVariables: {
+      background: surface, mainBkg: cssVar("--primary-soft", dark ? "#1a2945" : "#e8edf6"),
+      primaryColor: cssVar("--primary-soft", dark ? "#1a2945" : "#e8edf6"),
+      primaryBorderColor: cssVar("--navy-2", dark ? "#a9c3f0" : "#1e3d72"),
+      primaryTextColor: ink, textColor: ink, nodeTextColor: ink,
+      secondaryColor: cssVar("--accent-soft", dark ? "#2a2516" : "#f4ecdc"),
+      tertiaryColor: cssVar("--surface-2", dark ? "#132038" : "#faf9f6"),
+      lineColor: cssVar("--ink-2", dark ? "#aab5c7" : "#47536a"),
+      clusterBkg: cssVar("--surface-2", dark ? "#132038" : "#faf9f6"),
+      clusterBorder: cssVar("--line-strong", dark ? "#2b3a57" : "#d2cdc0"),
+      edgeLabelBackground: surface, titleColor: ink, fontSize: "16px",
+    },
+  };
+}
+
+// Decisions (diamonds) take the brass accent so branches stand out in both themes.
+function styleDecisions(svg) {
+  const fill = cssVar("--accent-soft", "#f4ecdc"), stroke = cssVar("--accent", "#a8823f");
+  svg.querySelectorAll("g.node polygon").forEach(p => { p.style.fill = fill; p.style.stroke = stroke; });
+}
+
+function sizeSvg(svg, scale) {
+  const vb = svg.viewBox && svg.viewBox.baseVal;
+  if (!vb || !vb.width) return;
+  svg.removeAttribute("width"); svg.removeAttribute("height");
+  svg.style.maxWidth = "none";
+  svg.style.width = `${Math.round(vb.width * scale)}px`;
+  svg.style.height = `${Math.round(vb.height * scale)}px`;
+}
+
+function button(label, title, onClick) {
+  const b = document.createElement("button");
+  b.type = "button"; b.className = "btn sm"; b.textContent = label; b.title = title; b.setAttribute("aria-label", title);
+  b.onclick = onClick;
+  return b;
+}
+
+function copyButton(text) {
+  const b = button("Copy", "Copy the Mermaid source", () =>
+    navigator.clipboard.writeText(text).then(() => { b.textContent = "Copied"; setTimeout(() => b.textContent = "Copy", 1400); }));
+  return b;
+}
+
+function showFallback(box, src) {
+  box.innerHTML = "";
+  box.classList.add("failed");
+  const head = document.createElement("div");
+  head.className = "mermaid-note";
+  head.textContent = "This diagram could not be displayed (invalid Mermaid syntax). Source:";
+  const pre = document.createElement("pre");
+  pre.textContent = src;
+  const copy = copyButton(src);
+  copy.classList.add("copy-code");
+  pre.appendChild(copy);
+  box.append(head, pre);
+}
+
+async function renderBoxes(boxes) {
+  const job = async () => {
+    let mermaid;
+    try { mermaid = await loadMermaid(); } catch { boxes.forEach(b => showFallback(b, mermaidSources.get(b) || "")); return; }
+    mermaid.initialize(mermaidConfig());
     for (const box of boxes) {
-      const src = box.dataset.src;
-      delete box.dataset.src;
+      const src = mermaidSources.get(box);
+      if (src == null || !box.isConnected) continue;
+      const id = `hwm${++mermaidSeq}`;
       try {
-        const { svg } = await mermaid.render(`hwm${++mermaidSeq}`, src);
-        box.innerHTML = DOMPurify.sanitize(svg, { USE_PROFILES: { svg: true, svgFilters: true } });
-      } catch {
+        const { svg } = await mermaid.render(id, src);
+        const clean = DOMPurify.sanitize(svg, { USE_PROFILES: { svg: true, svgFilters: true } });
+        box.classList.remove("failed");
         box.innerHTML = "";
-        const pre = document.createElement("pre");
-        pre.textContent = src;
-        box.appendChild(pre);
+        const scroll = document.createElement("div");
+        scroll.className = "mermaid-scroll";
+        scroll.innerHTML = clean;
+        const el = scroll.querySelector("svg");
+        if (!el) throw new Error("no svg");
+        styleDecisions(el);
+        sizeSvg(el, DISPLAY_SCALE);
+        const bar = document.createElement("div");
+        bar.className = "mermaid-bar";
+        bar.append(button("Expand", "Open the diagram full screen", () => openViewer(box)),
+          button("SVG", "Download as SVG", () => downloadSvg(el)),
+          button("PNG", "Download as PNG", () => downloadPng(el)));
+        box.append(bar, scroll);
+      } catch {
+        // Mermaid leaves its error graphic in <body> when parsing fails: remove it.
+        for (const leftover of [id, `d${id}`]) document.getElementById(leftover)?.remove();
+        showFallback(box, src);
       }
     }
-  } catch {
-    boxes.forEach(b => { b.textContent = b.dataset.src || ""; });
-  }
+  };
+  renderQueue = renderQueue.then(job, job);
+  return renderQueue;
+}
+
+// Re-render diagrams with the new colours when the theme changes.
+new MutationObserver(() => {
+  const boxes = [...document.querySelectorAll(".mermaid-box")].filter(b => mermaidSources.has(b));
+  if (boxes.length) renderBoxes(boxes);
+}).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+
+// ------------------------------------------------------------------ export
+function exportableSvg(svg) {
+  const vb = svg.viewBox.baseVal;
+  const clone = svg.cloneNode(true);
+  clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+  clone.setAttribute("width", Math.round(vb.width));
+  clone.setAttribute("height", Math.round(vb.height));
+  clone.removeAttribute("style");
+  const bg = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+  bg.setAttribute("x", vb.x); bg.setAttribute("y", vb.y);
+  bg.setAttribute("width", vb.width); bg.setAttribute("height", vb.height);
+  bg.setAttribute("fill", cssVar("--surface", "#ffffff"));
+  clone.insertBefore(bg, clone.firstChild);
+  return { text: new XMLSerializer().serializeToString(clone), width: vb.width, height: vb.height };
+}
+
+function saveBlob(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function downloadSvg(svg) {
+  saveBlob(new Blob([exportableSvg(svg).text], { type: "image/svg+xml" }), "hecwise-diagram.svg");
+}
+
+function downloadPng(svg) {
+  const { text, width, height } = exportableSvg(svg);
+  const url = URL.createObjectURL(new Blob([text], { type: "image/svg+xml" }));
+  const img = new Image();
+  img.onload = () => {
+    const k = 2;
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.ceil(width * k); canvas.height = Math.ceil(height * k);
+    const ctx = canvas.getContext("2d");
+    ctx.scale(k, k);
+    ctx.drawImage(img, 0, 0, width, height);
+    URL.revokeObjectURL(url);
+    canvas.toBlob(b => b && saveBlob(b, "hecwise-diagram.png"), "image/png");
+  };
+  img.onerror = () => URL.revokeObjectURL(url);
+  img.src = url;
+}
+
+// ------------------------------------------------------------------ full-screen viewer
+function openViewer(box) {
+  const src = box.querySelector(".mermaid-scroll svg");
+  if (!src) return;
+  const vb = src.viewBox.baseVal;
+  const overlay = document.createElement("div");
+  overlay.className = "overlay mermaid-overlay";
+  const panel = document.createElement("div");
+  panel.className = "mermaid-viewer";
+  panel.setAttribute("role", "dialog");
+  panel.setAttribute("aria-label", "Diagram");
+  const stage = document.createElement("div");
+  stage.className = "mermaid-stage";
+  const svg = src.cloneNode(true);
+  stage.appendChild(svg);
+  let zoom = 1;
+  const apply = () => sizeSvg(svg, zoom);
+  const fit = () => {
+    const w = stage.clientWidth - 32, h = stage.clientHeight - 32;
+    zoom = Math.max(0.2, Math.min(2.5, w / vb.width, h / vb.height));
+    apply();
+  };
+  const close = () => { overlay.remove(); document.removeEventListener("keydown", onKey); };
+  const onKey = e => { if (e.key === "Escape") close(); };
+  const bar = document.createElement("div");
+  bar.className = "mermaid-bar";
+  bar.append(button("−", "Zoom out", () => { zoom = Math.max(0.2, zoom / 1.25); apply(); }),
+    button("Fit", "Fit to screen", fit),
+    button("+", "Zoom in", () => { zoom = Math.min(4, zoom * 1.25); apply(); }),
+    button("SVG", "Download as SVG", () => downloadSvg(src)),
+    button("PNG", "Download as PNG", () => downloadPng(src)),
+    button("Close", "Close (Esc)", close));
+  panel.append(bar, stage);
+  overlay.appendChild(panel);
+  overlay.addEventListener("click", e => { if (e.target === overlay) close(); });
+  document.addEventListener("keydown", onKey);
+  document.body.appendChild(overlay);
+  fit();
 }
