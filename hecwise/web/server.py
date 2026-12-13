@@ -9,6 +9,7 @@ Run:  python -m hecwise web            (http://127.0.0.1:8000)
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import platform
@@ -21,6 +22,8 @@ from urllib.parse import urlsplit
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.datastructures import Headers
+from starlette.staticfiles import NotModifiedResponse
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
@@ -177,9 +180,9 @@ def create_app(data_dir: Path | None = None, runtime=None, appdb: AppDB | None =
         if request.url.path.startswith("/api/"):
             h.setdefault("Cache-Control", "no-store")
             h.setdefault("X-Robots-Tag", "noindex, nofollow")   # private data: never indexed, even if linked
-        elif request.url.path.startswith(("/static/js/", "/static/css/", "/static/img/")):
+        elif request.url.path.startswith("/static/"):
             # app code must never be mixed across versions (a stale module breaks newer ones):
-            # always revalidate; unchanged files cost a 304
+            # always revalidate; unchanged files cost a 304 (see ContentStaticFiles for the ETag)
             h.setdefault("Cache-Control", "no-cache")
         return response
 
@@ -721,7 +724,7 @@ def create_app(data_dir: Path | None = None, runtime=None, appdb: AppDB | None =
                               "app": size(s.data_dir / "app.sqlite")}}
 
     # --------------------------------------------------------------- static
-    app.mount("/static", StaticFiles(directory=STATIC), name="static")
+    app.mount("/static", ContentStaticFiles(directory=STATIC), name="static")
 
     @app.api_route("/", methods=["GET", "HEAD"], response_class=HTMLResponse)
     def index():
@@ -755,6 +758,34 @@ def create_app(data_dir: Path | None = None, runtime=None, appdb: AppDB | None =
     root_file("/site.webmanifest", STATIC / "site.webmanifest", "application/manifest+json")
 
     return app
+
+
+# ------------------------------------------------------------ static files
+class ContentStaticFiles(StaticFiles):
+    """Static files whose ETag is a hash of their content.
+
+    Starlette derives the ETag and Last-Modified from the file's mtime and size. In the Nix-built
+    Docker image every file has the same fixed mtime (1980-01-01), so a fix that keeps a file's
+    size unchanged kept its ETag too: browsers revalidated, got 304 Not Modified and kept running
+    the old code. Hashing the content makes any change visible; Last-Modified (meaningless there)
+    is dropped so that it cannot answer a revalidation either."""
+
+    _etags: dict[tuple, str] = {}
+
+    def file_response(self, full_path, stat_result, scope, status_code: int = 200) -> Response:
+        # ctime changes on every write and cannot be set back like mtime, so an edit always re-hashes
+        key = (str(full_path), stat_result.st_size, stat_result.st_mtime_ns, stat_result.st_ctime_ns)
+        etag = self._etags.get(key)
+        if etag is None:
+            with open(full_path, "rb") as f:
+                etag = '"' + hashlib.sha256(f.read()).hexdigest()[:32] + '"'
+            self._etags[key] = etag
+        response = FileResponse(full_path, status_code=status_code, stat_result=stat_result)
+        response.headers["etag"] = etag
+        del response.headers["last-modified"]
+        if self.is_not_modified(response.headers, Headers(scope=scope)):
+            return NotModifiedResponse(response.headers)
+        return response
 
 
 # -------------------------------------------------------- public metadata

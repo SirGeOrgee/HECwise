@@ -303,3 +303,30 @@ def test_initial_accounts_created_on_first_start_only(tmp_path):
     db2 = AppDB(tmp_path / "app2.sqlite")
     notes = bootstrap_accounts(db2, {"HECWISE_INIT_ADMIN_PASSWORD": "admin-is-my-password"})
     assert db2.list_users() == [] and "refused" in notes[0]
+
+
+def test_static_change_of_same_size_is_not_served_stale(tmp_path, web):
+    """In the Docker image every file has the same 1980 mtime: an mtime+size ETag would answer
+    304 to a same-size fix and the browser would keep the old code."""
+    import os
+
+    from fastapi import FastAPI
+
+    from hecwise.web.server import ContentStaticFiles
+
+    f = tmp_path / "app.js"
+    f.write_text("console.log('old');")
+    os.utime(f, (315532800, 315532800))           # 1980-01-01, as in the image
+    app = FastAPI()
+    app.mount("/static", ContentStaticFiles(directory=tmp_path), name="static")
+    c = TestClient(app)
+    r1 = c.get("/static/app.js")
+    assert "last-modified" not in r1.headers
+    assert c.get("/static/app.js", headers={"if-none-match": r1.headers["etag"]}).status_code == 304
+    f.write_text("console.log('new');")            # same size, same mtime: only the content differs
+    os.utime(f, (315532800, 315532800))
+    r2 = c.get("/static/app.js", headers={"if-none-match": r1.headers["etag"]})
+    assert r2.status_code == 200 and "new" in r2.text and r2.headers["etag"] != r1.headers["etag"]
+    # every static file, vendor libraries included, is revalidated on each load
+    hw, _ = web
+    assert client(hw).get("/static/vendor/htm.mjs").headers["cache-control"] == "no-cache"
