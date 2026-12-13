@@ -1,7 +1,7 @@
 // Answer rendering: Markdown -> sanitized HTML with clickable citations, KaTeX math,
 // highlighted code and Mermaid diagrams. Model output is untrusted: everything goes
 // through DOMPurify; links open in a new tab without referrer.
-import { marked } from "../vendor/marked.esm.js";
+import { marked, Marked } from "../vendor/marked.esm.js";
 import DOMPurify from "../vendor/purify.es.mjs";
 
 const CITE_RX = /^\[((?:[EWCA]\d+)(?:\s*[,;]\s*[EWCA]\d+)*)\]/;
@@ -59,7 +59,27 @@ function renderMath(htmlStr, store) {
 export function renderMarkdown(src) {
   const { text, store } = protectMath(src || "");
   const raw = marked.parse(text);
-  return DOMPurify.sanitize(renderMath(raw, store), { ADD_ATTR: ["target"], FORBID_TAGS: ["style", "form", "input"] });
+  const out = DOMPurify.sanitize(renderMath(raw, store), { ADD_ATTR: ["target"], FORBID_TAGS: ["style", "form", "input"] });
+  // the verification note the quality gate appends is a blockquote: give it its own style
+  return out.replace(/<blockquote>(\s*<p><strong>Verification note:<\/strong>)/, '<blockquote class="vnote">$1');
+}
+
+// Course evidence (page text extracted from PDFs as Markdown): rendered for reading, never rewritten.
+// A separate Marked instance (no citation extension, no math), line breaks kept as in the source, and
+// the PDF's layout indentation is not turned into code blocks. Sanitized like answers; no images.
+const sourceMd = new Marked({ gfm: true, breaks: true });
+export function renderSource(src) {
+  const text = (src || "").replace(/[-�]/g, "•")
+    .split(/(```[\s\S]*?```)/g)
+    .map((part, i) => i % 2 ? part : part.replace(/^[ \t]{4,}/gm, "   "))
+    .join("");
+  return DOMPurify.sanitize(sourceMd.parse(text), { ADD_ATTR: ["target"], FORBID_TAGS: ["style", "form", "input", "img"], FORBID_ATTR: ["style"] });
+}
+
+const MERMAID_START = /^\s*(?:flowchart|graph|sequenceDiagram|stateDiagram(?:-v2)?|classDiagram|erDiagram|gantt|journey|pie|mindmap|timeline|quadrantChart|gitGraph)\b/;
+function isMermaid(lang, code) {
+  if (lang) return lang.toLowerCase() === "mermaid";
+  return MERMAID_START.test(code);   // an unlabelled fence that is clearly a diagram
 }
 
 let mermaidPromise = null;
@@ -83,7 +103,7 @@ export async function enhance(el) {
   el.querySelectorAll("pre > code").forEach(code => {
     const lang = (code.className.match(/language-([\w-]+)/) || [])[1];
     const pre = code.parentElement;
-    if (lang === "mermaid") {
+    if (isMermaid(lang, code.textContent)) {
       const box = document.createElement("div");
       box.className = "mermaid-box";
       box.dataset.src = code.textContent;
@@ -115,7 +135,17 @@ export async function enhance(el) {
 // produced SVG is sanitized by DOMPurify before it reaches the page. Colours come from the
 // HECwise theme; diagrams are re-rendered when the user switches between light and dark.
 const mermaidSources = new WeakMap();   // box -> Mermaid source
-const DISPLAY_SCALE = 0.85;             // diagrams keep a readable size; wide ones scroll
+const DISPLAY_SCALE = 0.85;             // natural display size
+const MIN_FIT_SCALE = 0.65;             // a wide diagram shrinks to fit the column down to this; beyond, it scrolls
+const fitObserver = typeof ResizeObserver === "function" ? new ResizeObserver(entries => entries.forEach(e => fitSvg(e.target))) : null;
+
+function fitSvg(scroll) {
+  const svg = scroll.querySelector("svg");
+  const vb = svg && svg.viewBox && svg.viewBox.baseVal;
+  if (!vb || !vb.width || !scroll.clientWidth) return;
+  const avail = scroll.clientWidth - 8;
+  sizeSvg(svg, Math.max(MIN_FIT_SCALE, Math.min(DISPLAY_SCALE, avail / vb.width)));
+}
 let renderQueue = Promise.resolve();
 
 function cssVar(name, fallback) {
@@ -190,6 +220,13 @@ function showFallback(box, src) {
   box.append(head, pre);
 }
 
+// Model output is untrusted: tag-like text in a diagram (e.g. a label "<img onerror=…>") is turned into
+// literal text before Mermaid parses it, so no HTML element is ever created from it, not even while
+// Mermaid measures labels. <br> (line break) and arrows such as <--> or <<interface>> are kept.
+function neutralizeTags(src) {
+  return src.replace(/(?<!<)<(?!br\s*\/?>)(\/?[a-z][^<>\n]*>)/gi, "#lt;$1");
+}
+
 async function renderBoxes(boxes) {
   const job = async () => {
     let mermaid;
@@ -200,9 +237,11 @@ async function renderBoxes(boxes) {
       if (src == null || !box.isConnected) continue;
       const id = `hwm${++mermaidSeq}`;
       try {
-        const { svg } = await mermaid.render(id, src);
+        const { svg } = await mermaid.render(id, neutralizeTags(src));
         const clean = DOMPurify.sanitize(svg, { USE_PROFILES: { svg: true, svgFilters: true } });
         box.classList.remove("failed");
+        const previous = box.querySelector(".mermaid-scroll");
+        if (previous && fitObserver) fitObserver.unobserve(previous);
         box.innerHTML = "";
         const scroll = document.createElement("div");
         scroll.className = "mermaid-scroll";
@@ -217,6 +256,8 @@ async function renderBoxes(boxes) {
           button("SVG", "Download as SVG", () => downloadSvg(el)),
           button("PNG", "Download as PNG", () => downloadPng(el)));
         box.append(bar, scroll);
+        fitSvg(scroll);
+        if (fitObserver) fitObserver.observe(scroll);
       } catch {
         // Mermaid leaves its error graphic in <body> when parsing fails: remove it.
         for (const leftover of [id, `d${id}`]) document.getElementById(leftover)?.remove();

@@ -256,7 +256,7 @@ The current decisions:
 ## Tests
 
 ```bash
-pytest -q                                   # 81 offline tests (deterministic, mocked LLM, web API), about 15 s, no API cost
+pytest -q                                   # 94 offline tests (deterministic, mocked LLM, web API), about 15 s, no API cost
 HECWISE_E2E=1 pytest tests/test_e2e.py -v   # 6 real end-to-end API tests (about $1)
 ```
 

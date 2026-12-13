@@ -174,3 +174,68 @@ def test_calculate_tool_records_calc_evidence(make_engine):
     eng, _ = make_engine(script)
     r = eng.chat(eng.new_conversation(), "calcule")
     assert r.sources[0].kind == "calc" and "34,040" in r.sources[0].text
+
+
+def test_incomplete_citation_is_completed_in_the_correction_loop(make_engine):
+    """The verifier says the cited page supports only part of a compound claim; the orchestrator
+    reads the missing page during the single revision, cites it, and the re-check sees that page."""
+    import re
+
+    reports = iter([
+        {"claims": [{"claim": "95 % see no measurable impact and 40 % bought an official subscription.",
+                     "citations": ["E1"], "kind": "numerical", "verdict": "partially_supported",
+                     "issue_type": "incomplete_citation", "issue": "E1 gives the 95 % figure; the 40 % is not in E1.",
+                     "suggested_fix": "cite the page with the 40 % figure"}],
+         "uncited_material_claims": [], "omissions": [], "overall": "partly"},
+        {"claims": [{"claim": "95 % see no measurable impact.", "citations": ["E1"], "kind": "numerical",
+                     "verdict": "supported", "issue_type": "none", "issue": "", "suggested_fix": ""},
+                    {"claim": "40 % bought an official subscription.", "citations": ["E2"], "kind": "numerical",
+                     "verdict": "supported", "issue_type": "none", "issue": "", "suggested_fix": ""}],
+         "uncited_material_claims": [], "omissions": [], "overall": "ok"},
+    ])
+    seen = []
+
+    def verifier(kw):
+        seen.append(str(kw["messages"]))
+        return next(reports)
+
+    def revision(kw):
+        last = str(kw["messages"][-1])
+        assert "incomplete citation" in last and "read_document_pages" in last   # guidance + report reach the model
+        return response([block_tool("read_document_pages", {"doc_id": "intro-ai-2026", "pages": [6]}, "t9")],
+                        stop_reason="tool_use")
+
+    def revised_answer(kw):
+        page6 = re.search(r"\[(E\d+)\][^\[]*p\. 6", str(kw["messages"][-1])).group(1)
+        return response([block_text(f"95 % des organisations n'ont aucun impact [E1]. 40 % ont acheté un "
+                                    f"abonnement officiel [{page6}]." + TAG)])
+
+    script = [search_call(),
+              response([block_text("95 % n'ont aucun impact et 40 % ont un abonnement officiel [E1]." + TAG)]),
+              revision, revised_answer]
+    eng, _ = make_engine(script, verifier)
+    r = eng.chat(eng.new_conversation(), "Quels chiffres sur l'adoption ?")
+    assert r.quality_status == "verified_after_correction"
+    assert {s.page for s in r.sources} == {5, 6} and "Verification note" not in r.answer
+    assert "IA fantôme" in seen[1] and "IA fantôme" not in seen[0]   # the re-check reads the added page
+    assert r.verification["rounds"] == 2 and r.verification["unresolved"] == 0
+
+
+def test_legitimate_warning_survives_with_a_readable_note(make_engine):
+    """An unresolved partial claim is not bypassed: the answer stays partially verified and the
+    note names the problem, the cited source and the reason, without table syntax."""
+    bad = {"claims": [{"claim": "| Adoption | 40 % of firms see a lasting P&L impact |", "citations": ["E1"],
+                       "kind": "numerical", "verdict": "partially_supported", "issue_type": "wrong_detail",
+                       "issue": "E1 says 95 % see no measurable impact; it gives no 40 % figure",
+                       "suggested_fix": "remove"}],
+           "uncited_material_claims": [], "omissions": [], "overall": "bad"}
+    script = [search_call(),
+              response([block_text("| Adoption | 40 % of firms see a lasting P&L impact [E1] |\n|---|---|" + TAG)]),
+              response([block_text("40 % of firms see a lasting P&L impact [E1]." + TAG)])]
+    eng, _ = make_engine(script, lambda kw: bad)
+    r = eng.chat(eng.new_conversation(), "question")
+    assert r.quality_status == "partially_verified" and r.verification["unresolved"] == 1
+    note = r.answer.split("**Verification note:**", 1)[1]
+    assert "**Only partly supported by the cited source:** “Adoption — 40 % of firms see a lasting P&L impact” [E1]." in note
+    assert "*Reason:* E1 says 95 % see no measurable impact; it gives no 40 % figure." in note
+    assert "|" not in note

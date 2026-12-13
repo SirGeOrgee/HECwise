@@ -98,6 +98,7 @@ def verify_answer(ctx, *, question: str, answer: str, det_report_text: str) -> d
     trace.emit("verify_end", ok=True, verdicts=verdicts,
                claims=[{"claim": str(c.get("claim", ""))[:400], "verdict": c.get("verdict"),
                         "evidence": c.get("citations") or [], "kind": c.get("kind"),
+                        "issue_type": c.get("issue_type") if c.get("issue_type") != "none" else None,
                         "note": str(c.get("issue") or "")[:300]}
                        for c in data.get("claims", [])[:30]],
                uncited=len(data.get("uncited_material_claims", [])))

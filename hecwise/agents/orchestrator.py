@@ -369,9 +369,12 @@ def run_turn(engine, conv: Conversation, user_text: str, status=lambda m: None,
         rt.metrics.event("invalid_citations_removed", {"ids": det.invalid_citations})
     unresolved_claims = quality.problems_from(report) if (report and (rechecked or not revised)) else []
     if det.quote_failures or unresolved_claims:
-        note_lines = [c["claim"] for c in unresolved_claims][:6] + det.quote_failures[:3]
-        draft += ("\n\n> **Verification note:** the following statement(s) could not be confirmed against the "
-                  "cited sources and should be treated with caution:\n" + "\n".join(f"> - {n}" for n in note_lines))
+        in_answer = set(cited_ids(draft))
+        note_lines = quality.verification_note(unresolved_claims, det,
+                                               valid_id=lambda i: i in in_answer and conv.ledger.get(i) is not None)
+        draft += ("\n\n> **Verification note:** the independent check could not fully confirm the statement(s) below "
+                  "against the cited sources. Treat them with caution and open the sources before relying on them.\n>\n"
+                  + "\n".join(f"> - {n}" for n in note_lines))
         verification["unresolved"] = len(note_lines)
 
     cited = [conv.ledger.get(i) for i in cited_ids(draft) if conv.ledger.get(i)]

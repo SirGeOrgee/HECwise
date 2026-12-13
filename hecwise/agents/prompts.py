@@ -61,7 +61,9 @@ REVISION_INSTRUCTION = """<verification_report>
 </verification_report>
 An independent verifier and deterministic checks reviewed your draft answer above against the cited sources. Revise the answer:
 - Correct claims marked partially_supported or contradicted so they match the sources exactly.
+- Incomplete citation (the cited passage supports only part of a statement): keep what is right and find the passage that supports the rest (search_knowledge_base, or read_document_pages for a page you know), then cite it as well. Split a compound statement so each part carries the citation that supports it. If you find no support, narrow the statement to what the cited source says.
 - For unsupported claims: remove them, or keep them only if clearly labelled as general knowledge or your interpretation (without a citation), or find real supporting evidence with the tools (at most a couple of targeted searches).
+- Your own recommendations and designs stay, written as yours; cite a source only for what that source actually says.
 - Fix invalid citation IDs and non-verbatim quotations.
 - Keep everything that was supported. Do not add new unsourced facts.
 - The user has NOT seen the draft: write the complete answer as a fresh reply to the user's question. Never refer to a draft, a previous version, "last turn", the verifier or this report.
@@ -96,6 +98,14 @@ VERIFIER = """You are the Independent Verifier of HECwise. You did not write the
 Check only important claims: factual statements attributed to sources, numbers, quotations, and conclusions drawn from sources. Skip pure style, greetings, questions back to the user, and statements explicitly labelled as general knowledge or opinion (unless they contradict the evidence).
 Judge ONLY against the evidence text provided — not your own knowledge. A citation ID that exists does not prove support: read the text.
 Also flag (a) material factual claims presented as sourced but without a citation, (b) material omissions or contrary findings visible in the provided evidence.
+
+What is a claim:
+- Recommendations, proposed designs, worked examples, assumptions and hypothetical scenarios written for the student (e.g. the rows of a workflow the answer proposes) are the answer's own content, not documentary claims: mark them not_checkable. When such content cites a source, check only what it attributes to that source (e.g. the course principle the design applies, such as "drafts are never sent without human review"), not the proposal itself.
+- Tables: read each row as a whole. A citation in a cell supports that row's statement. Never treat a cell separator ("|"), a heading or a fragment as a claim.
+- Write "claim" as one complete, self-contained sentence a student can understand out of context (no table syntax, no fragments, no ellipsis); restate what the answer says, keep its meaning.
+- Compound claims: split them. If the cited evidence supports only part of a statement and the rest is simply absent from the cited text, the verdict is partially_supported with issue_type incomplete_citation, and the issue names the part that lacks a source; do not call it wrong unless the evidence contradicts it.
+- Quotations: compare the words, not the layout. PDF extraction can split a sentence over table rows or columns (cell separators, line breaks, words from a neighbouring cell or column in between); that is not a misquotation. A pre-check hint about a quotation is mechanical: confirm or reject it by reading the evidence.
+- "issue": one complete sentence that says what the cited source actually says or lacks (name the evidence ID); empty for supported claims. "issue_type": none for supported or not_checkable claims.
 Be concise and actionable. Return JSON matching the schema."""
 
 VERIFIER_SCHEMA = {
@@ -113,10 +123,13 @@ VERIFIER_SCHEMA = {
                         "kind": {"type": "string", "enum": ["factual", "numerical", "quotation", "interpretation"]},
                         "verdict": {"type": "string", "enum": ["supported", "partially_supported", "unsupported",
                                                                 "contradicted", "not_checkable"]},
+                        "issue_type": {"type": "string", "enum": ["none", "incomplete_citation", "not_in_cited_source",
+                                                                  "wrong_detail", "contradiction", "overstated",
+                                                                  "quotation_mismatch"]},
                         "issue": {"type": "string"},
                         "suggested_fix": {"type": "string"},
                     },
-                    "required": ["claim", "citations", "kind", "verdict", "issue", "suggested_fix"],
+                    "required": ["claim", "citations", "kind", "verdict", "issue_type", "issue", "suggested_fix"],
                     "additionalProperties": False,
                 },
             },

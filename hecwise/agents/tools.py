@@ -69,17 +69,21 @@ CONCEPTS = _tool(
     "related concepts co-occur. Use to connect ideas across the course or suggest readings.",
     {"term": {"type": "string"}}, ["term"])
 
+DECIMAL_FUNCS_RX = re.compile(r"\b(?:irr|cagr|roi|pct_change)\s*\(")
+
 CALC = _tool(
     "calculate",
     "Deterministic calculator (no mental arithmetic). Evaluates an arithmetic expression with named "
     "variables. Functions: abs, round, min, max, sum, mean, sqrt, log, exp, npv(rate,[cf0,cf1..]), "
     "irr([cf0,..]), pmt(rate,nper,pv), fv(rate,nper,pmt,pv), pv(rate,nper,pmt,fv), cagr(start,end,years), "
     "pct_change(old,new), compound(value,rate,periods), roi(gain,cost), payback(investment,[cf1,..]). "
-    "Rates as decimals (0.1 = 10%). Returns a C# record to cite.",
+    "Rates as decimals (0.1 = 10%); irr, cagr, roi and pct_change also RETURN decimals (0.097 = 9.7%). "
+    "Returns a C# record to cite.",
     {"expression": {"type": "string", "description": "e.g. 'employees * adoption'"},
      "variables": {"type": "object", "description": "name -> number (or list of numbers)",
                    "additionalProperties": True},
-     "unit": {"type": "string", "description": "unit of the result, e.g. 'people', 'CHF', '%'"},
+     "unit": {"type": "string", "description": "unit of the result, e.g. 'people', 'CHF'. Use '%' only if the "
+                                               "expression itself multiplies by 100; a decimal rate has unit 'decimal'"},
      "label": {"type": "string", "description": "what is being computed"}},
     ["expression", "label"])
 
@@ -396,8 +400,12 @@ class Toolbox:
             return f"Calculation error: {exc}. Fix the expression and retry."
         vars_txt = ", ".join(f"{k}={format_number(v.get('value') if isinstance(v, dict) else v)}"
                              for k, v in (variables or {}).items())
-        record = f"{label}: {expression}" + (f" with {vars_txt}" if vars_txt else "") + \
-                 f" = {format_number(result)}" + (f" {unit}" if unit else "")
+        shown = format_number(result) + (f" {unit}" if unit else "")
+        if (unit or "").strip().lower() in {"%", "percent", "pct"} and isinstance(result, (int, float)) \
+                and DECIMAL_FUNCS_RX.search(expression) and "100" not in expression:
+            # irr/cagr/roi/pct_change return decimals: "0.097 %" would be wrong by a factor of 100
+            shown = f"{format_number(result)} (decimal) = {format_number(result * 100)} %"
+        record = f"{label}: {expression}" + (f" with {vars_txt}" if vars_txt else "") + f" = {shown}"
         with self.ctx.lock:
             ev = self.ctx.ledger.add_calc(record, self.ctx.turn, self.origin)
         exact = repr(result) if not isinstance(result, list) else json.dumps(result)

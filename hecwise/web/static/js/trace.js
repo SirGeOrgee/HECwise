@@ -302,7 +302,7 @@ function StepDetail({ s, msg }) {
       ${s.llm && html`<dl class="kv"><dt>Model</dt><dd>${s.llm.served_by}</dd><dt>Tokens</dt><dd>${fmt.tokens(s.llm.input_tokens)} in / ${fmt.tokens(s.llm.output_tokens)} out</dd><dt>Context</dt><dd>question, answer and cited evidence only — not the orchestrator's reasoning</dd></dl>`}
       ${(s.claims || []).length > 0 && html`<div class="label" style="margin:8px 0 2px">Claims checked</div>
         ${s.claims.map(c => html`<div class="claim">
-          <span class=${"badge " + (c.verdict === "supported" ? "good" : c.verdict === "not_checkable" ? "" : "warn")}>${(c.verdict || "").replace(/_/g, " ")}</span>
+          <span class=${"badge " + (c.verdict === "supported" ? "good" : c.verdict === "not_checkable" ? "" : "warn")}>${(c.verdict || "").replace(/_/g, " ")}${c.issue_type ? ` · ${c.issue_type.replace(/_/g, " ")}` : ""}</span>
           <span>${c.claim}${(c.evidence || []).length > 0 && html` <span class="muted">[${c.evidence.join(", ")}]</span>`}${c.note && html`<div class="muted small">${c.note}</div>`}</span></div>`)}`}
       ${s.uncited > 0 && html`<div class="hint">${s.uncited} material claim(s) without citation flagged.</div>`}
     </div>`}

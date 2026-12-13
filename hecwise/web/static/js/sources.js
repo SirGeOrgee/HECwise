@@ -1,28 +1,75 @@
 // Right-hand source panel: the evidence behind an answer, and an integrated document viewer.
 // Everything shown comes from the server (stored evidence, authorized documents); nothing is generated here.
-import { html, useState, useEffect, useStore, store, api, COLLECTIONS, fmt, toast } from "./lib.js";
+import { html, useState, useEffect, useRef, useStore, store, api, COLLECTIONS, fmt, toast } from "./lib.js";
 import { Icon } from "./icons.js";
+import { renderSource } from "./markdown.js";
 
 const esc = s => s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
-function highlight(pageText, passage) {
+// Marks the cited passage inside the rendered page text. It works on the rendered text nodes, so
+// the passage is found even when it runs across table cells; only text nodes are wrapped.
+const plainWords = t => (t || "").replace(/<br\s*\/?>/gi, " ").replace(/<\/?[a-z][^>]*>/gi, " ")
+  .replace(/[|*#`]+|-{3,}/g, " ").replace(/\s+/g, " ").trim().split(" ").filter(w => w.length > 1);
+const rxEsc = w => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function markPassage(root, passage) {
+  const words = plainWords(passage);
+  if (!root || words.length < 4) return;
+  const nodes = []; let full = "";
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) { nodes.push([walker.currentNode, full.length]); full += walker.currentNode.nodeValue + " "; }
+  let start = -1, end = -1;
+  for (const n of [10, 6, 4]) {
+    if (words.length < n) continue;
+    const m = new RegExp(words.slice(0, n).map(rxEsc).join("\\s+")).exec(full);
+    if (!m) continue;
+    start = m.index;
+    const tail = new RegExp(words.slice(-4).map(rxEsc).join("\\s+")).exec(full.slice(start));
+    end = tail && tail.index < passage.length * 2 ? start + tail.index + tail[0].length : Math.min(full.length, start + passage.length);
+    break;
+  }
+  if (start < 0) return;
+  let first = null;
+  for (const [node, off] of nodes) {
+    const t = node.nodeValue, a = Math.max(start, off) - off, b = Math.min(end, off + t.length) - off;
+    if (a >= b || !t.slice(a, b).trim() || /^(TABLE|THEAD|TBODY|TR)$/.test(node.parentNode.nodeName)) continue;
+    const mark = document.createElement("mark");
+    mark.textContent = t.slice(a, b);
+    const frag = document.createDocumentFragment();
+    if (a > 0) frag.append(t.slice(0, a));
+    frag.append(mark);
+    if (b < t.length) frag.append(t.slice(b));
+    node.replaceWith(frag);
+    first = first || mark;
+  }
+  if (first) first.scrollIntoView({ block: "center" });
+}
+
+// Attachments (user files of any format) stay plain text: escaped, passage marked.
+function highlightPlain(pageText, passage) {
   const safe = esc(pageText || "");
   if (!passage) return safe;
   const words = passage.replace(/\s+/g, " ").trim().split(" ").filter(w => w.length > 1);
-  // locate the passage by its first words (whitespace-insensitive)
   for (const n of [10, 6, 4]) {
     if (words.length < n) continue;
-    const pattern = words.slice(0, n).map(w => esc(w).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s+");
-    const m = new RegExp(pattern).exec(safe);
+    const m = new RegExp(words.slice(0, n).map(w => rxEsc(esc(w))).join("\\s+")).exec(safe);
     if (m) {
-      const endWords = words.slice(-4).map(w => esc(w).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s+");
-      const rest = safe.slice(m.index);
-      const em = new RegExp(endWords).exec(rest);
-      const end = em && em.index < passage.length * 2 ? m.index + em.index + em[0].length : m.index + Math.min(rest.length, passage.length);
+      const em = new RegExp(words.slice(-4).map(w => rxEsc(esc(w))).join("\\s+")).exec(safe.slice(m.index));
+      const end = em && em.index < passage.length * 2 ? m.index + em.index + em[0].length : m.index + Math.min(safe.length - m.index, passage.length);
       return safe.slice(0, m.index) + "<mark>" + safe.slice(m.index, end) + "</mark>" + safe.slice(end);
     }
   }
   return safe;
+}
+
+// Page text as formatted Markdown (tables, lists, headings), with the cited passage marked.
+function SourceText({ text, passage }) {
+  const ref = useRef();
+  useEffect(() => {
+    if (!ref.current) return;
+    ref.current.innerHTML = renderSource(text);
+    if (passage) markPassage(ref.current, passage);
+  }, [text, passage]);
+  return html`<div class="src-md" ref=${ref}></div>`;
 }
 
 // Display-only clean-up of extracted text (markdown markers, stray tags, private-use glyphs from PDF fonts).
@@ -67,7 +114,7 @@ function SourceCard({ s, selected, onSelect }) {
     </div>
     ${s.kind === "kb" && html`<div class="ttl">${s.title}</div><div class="cit">${s.citation}</div>`}
     ${s.kind === "web" && html`<div class="ttl">${s.title || s.url}</div><div class="cit">${s.url}</div>`}
-    ${selected && s.passage && html`<div class="passage">${cleanText(s.passage)}</div>`}
+    ${selected && s.passage && html`<div class="passage src-md" dangerouslySetInnerHTML=${{ __html: renderSource(s.passage) }}></div>`}
     ${selected && html`<div class="src-actions">
       ${s.kind === "kb" && html`<button class="btn sm" onClick=${openDoc}><${Icon} name="file" cls="sm" />Open document at p. ${s.page}</button>`}
       ${s.kind === "web" && s.url && /^https?:/i.test(s.url) && html`<a class="btn sm" href=${s.url} target="_blank" rel="noopener noreferrer"><${Icon} name="external" cls="sm" />Open website</a>`}
@@ -137,7 +184,7 @@ function DocViewer({ panel, wide, setWide }) {
     ${tab === "pdf"
       ? html`<iframe key=${panel.doc_id + ":" + page} title=${"PDF: " + meta.title} src=${`/api/documents/${encodeURIComponent(panel.doc_id)}/file#page=${page}&view=FitH`}></iframe>`
       : html`<div class="pagetext">${!pageText ? html`<div class="skeleton" style="height:300px"></div>`
-          : html`<div style="white-space:pre-wrap" dangerouslySetInnerHTML=${{ __html: highlight(pageText.text, page === panel.page ? panel.passage : null) }}></div>`}</div>`}
+          : html`<${SourceText} text=${pageText.text} passage=${page === panel.page ? panel.passage : null} />`}</div>`}
   </div>`;
 }
 
@@ -187,7 +234,7 @@ function AttachmentViewer({ panel, wide, setWide }) {
     ${meta.kind === "image" ? html`<div class="att-image"><img src=${base + "/file"} alt=${meta.name} /></div>`
       : tab === "preview" ? html`<iframe key=${panel.att_id + ":" + page} title=${"Attachment: " + meta.name} src=${`${base}/file#page=${page}&view=FitH`}></iframe>`
       : html`<div class="pagetext">${!pageText ? html`<div class="skeleton" style="height:300px"></div>`
-          : html`<div style="white-space:pre-wrap" dangerouslySetInnerHTML=${{ __html: highlight(pageText.text, page === panel.page ? panel.passage : null) }}></div>`}</div>`}`}
+          : html`<div style="white-space:pre-wrap" dangerouslySetInnerHTML=${{ __html: highlightPlain(pageText.text, page === panel.page ? panel.passage : null) }}></div>`}</div>`}`}
   </div>`;
 }
 

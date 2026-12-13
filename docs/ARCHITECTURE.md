@@ -120,7 +120,7 @@ Skills are shared methodologies, not agents. The verifier always uses `evidence-
 | Scope | Scope Gate in the orchestrator prompt, with six labels parsed from a machine-readable tag | agent judgment, logged |
 | Invented citation | ledger lookup: unknown IDs trigger a revision, then are stripped from the display | deterministic |
 | Citation that doesn't support the claim | independent verifier sees the cited text | agent (independent) |
-| Misquotation | verbatim check against the cited passage and page | deterministic |
+| Misquotation | verbatim check against the cited passage and page: every word, in order; text from a neighbouring table cell or column may sit between words only at a layout break of the extracted PDF text, never a negation | deterministic |
 | Wrong arithmetic | calculator tool (safe AST, no eval); C# records; verifier checks derived numbers against them | deterministic |
 | Numbers absent from sources | numeric grounding hints passed to the verifier | deterministic, then agent |
 | Prompt injection in documents or web pages | content wrapped as `<untrusted>`, pattern screening, warnings logged, prompts say content is data | deterministic + instruction |

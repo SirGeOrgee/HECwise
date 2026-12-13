@@ -46,7 +46,7 @@ Other settings:
 ### 6. Verification is proportionate, but documentary claims are always checked
 - **Deterministic checks run on every answer:** citation IDs must exist, quotations must be verbatim, and numbers must be grounded.
 - **The independent verifier runs when** an answer cites sources and either is substantive or contains numbers, or when the orchestrator flags `verify="recommended"`, or when the user types `/verify`. It does not run on greetings, clarifying questions and refusals.
-- **When the verifier flags problems:** exactly one revision, then one re-check. Whatever is still unsupported is shown to the user in a visible caveat. The quality status is computed by code, so an answer is never labelled *verified* unless the verifier actually confirmed it.
+- **When the verifier flags problems:** exactly one revision, then one re-check. Whatever is still unsupported is shown to the user in a visible caveat, one line per statement: the kind of problem (not found in the cited source, only partly supported, citation incomplete, contradicted, quotation not word for word), the cited source and the verifier's reason. An incomplete citation is sent back as such, so the revision can add the missing page instead of deleting a correct statement. Recommendations and designs the answer proposes are not treated as documentary claims; only what they attribute to a source is checked. The quality status is computed by code, so an answer is never labelled *verified* unless the verifier actually confirmed it.
 - **The course's own principle applies:** a valid citation ID does not prove support. That is why the verifier reads the cited text, including the whole page around a passage.
 
 ### 7. Evidence ledger and IDs instead of free-form citations

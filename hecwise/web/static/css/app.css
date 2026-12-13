@@ -429,6 +429,12 @@ table.table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 .prose strong { font-weight: 640; }
 .prose blockquote { margin: 16px 0; padding: 10px 16px; border-left: 3px solid var(--accent); background: var(--accent-soft); border-radius: 0 var(--r-sm) var(--r-sm) 0; color: var(--ink-2); }
 .prose blockquote p:last-child { margin-bottom: 0; }
+/* verification note appended by the quality gate */
+.prose blockquote.vnote { border-left-color: var(--warn); background: var(--warn-soft); color: var(--ink-2); font-size: 14px; line-height: 1.6; }
+.prose blockquote.vnote > p:first-child strong { color: var(--warn); }
+.prose blockquote.vnote ul { margin: 6px 0 0; padding-left: 18px; }
+.prose blockquote.vnote li { margin: 6px 0; }
+.prose blockquote.vnote li strong { color: var(--ink); font-weight: 620; }
 .prose hr { border: 0; border-top: 1px solid var(--line); margin: 22px 0; }
 .prose code { font: 13.5px/1.5 var(--font-mono); background: var(--surface-3); padding: 2px 5px; border-radius: 5px; }
 .prose pre { position: relative; background: var(--code-bg); border: 1px solid var(--line); border-radius: var(--r-md); padding: 14px 16px; overflow: auto; margin: 0 0 16px; }
@@ -438,6 +444,10 @@ table.table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 .prose table { width: 100%; border-collapse: collapse; margin: 6px 0 18px; font-size: 14px; display: block; overflow-x: auto; }
 .prose th { text-align: left; font-weight: 620; background: var(--surface-2); border-bottom: 1px solid var(--line-strong); padding: 9px 12px; white-space: nowrap; }
 .prose td { border-bottom: 1px solid var(--line); padding: 9px 12px; vertical-align: top; }
+/* cells break between words only, so a wide table scrolls instead of splitting words ("materialit|y") */
+.prose th, .prose td { overflow-wrap: break-word; word-break: normal; hyphens: manual; }
+.prose td { min-width: 96px; }
+.prose td:first-child { min-width: 0; }
 .prose .katex-display { overflow-x: auto; overflow-y: hidden; padding: 4px 0; }
 .prose .mermaid-box { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md); padding: 10px 12px 14px; margin: 0 0 16px; color: var(--ink-3); font-size: 13px; }
 .mermaid-bar { display: flex; justify-content: flex-end; gap: 6px; margin-bottom: 6px; }
@@ -578,7 +588,8 @@ table.table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 .src-card.sel { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
 .src-card .top { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
 .src-card .ttl { font-weight: 600; font-size: 14px; line-height: 1.35; }
-.src-card .cit { font-size: 12.5px; color: var(--ink-3); margin-top: 2px; }
+.src-card .cit { font-size: 12.5px; color: var(--ink-3); margin-top: 2px; overflow-wrap: anywhere; }
+.src-card .ttl { overflow-wrap: anywhere; }
 .passage { margin-top: 10px; font-size: 13.5px; line-height: 1.6; color: var(--ink-2); background: var(--surface-2); border: 1px solid var(--line); border-left: 3px solid var(--accent);
   border-radius: var(--r-sm); padding: 10px 12px; max-height: 260px; overflow: auto; white-space: pre-wrap; }
 .passage mark { background: color-mix(in srgb, var(--accent) 28%, transparent); color: inherit; border-radius: 3px; padding: 0 1px; }
@@ -588,6 +599,27 @@ table.table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 .viewer .pagebar { display: flex; align-items: center; gap: 8px; padding: 8px 18px; border-bottom: 1px solid var(--line); font-size: 13px; }
 .viewer .pagebar input { width: 64px; height: 30px; text-align: center; }
 .pagetext { padding: 18px; overflow: auto; flex: 1; font-size: 14px; line-height: 1.7; }
+/* evidence rendered from the extracted Markdown (source cards and page text) */
+.passage.src-md { white-space: normal; max-height: 340px; }
+.src-md { overflow-wrap: anywhere; min-width: 0; }
+.src-md > :first-child { margin-top: 0; }
+.src-md > :last-child { margin-bottom: 0; }
+.src-md p, .src-md ul, .src-md ol, .src-md pre, .src-md blockquote { margin: 0 0 8px; }
+.src-md ul, .src-md ol { padding-left: 20px; }
+.src-md li { margin: 2px 0; }
+.src-md h1, .src-md h2, .src-md h3, .src-md h4, .src-md h5, .src-md h6 { font: 650 1em/1.35 var(--font-ui); color: var(--ink); margin: 12px 0 6px; }
+.src-md h1, .src-md h2 { font-size: 1.08em; }
+.src-md strong { color: var(--ink); font-weight: 640; }
+.src-md code { font: .92em/1.5 var(--font-mono); background: var(--surface-3); padding: 1px 4px; border-radius: 4px; }
+.src-md pre { background: var(--code-bg); border: 1px solid var(--line); border-radius: var(--r-sm); padding: 8px 10px; overflow-x: auto; }
+.src-md pre code { background: none; padding: 0; }
+.src-md table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; margin: 4px 0 10px; font-size: .94em; line-height: 1.45; }
+.src-md th, .src-md td { border: 1px solid var(--line); padding: 5px 8px; vertical-align: top; text-align: left; min-width: 72px; }
+.src-md th { background: var(--surface-3); color: var(--ink); font-weight: 620; }
+.src-md blockquote { border-left: 3px solid var(--line-strong); padding-left: 10px; color: var(--ink-2); }
+.src-md hr { border: 0; border-top: 1px solid var(--line); margin: 10px 0; }
+.src-md mark { background: color-mix(in srgb, var(--accent) 28%, transparent); color: inherit; border-radius: 3px; padding: 0 1px; }
+.pagetext .src-md { max-width: 860px; }
 .license { font-size: 12px; color: var(--warn); background: var(--warn-soft); padding: 8px 12px; border-radius: var(--r-sm); margin-top: 10px; }
 
 /* ------------------------------------------------------------- library, kb, skills */
